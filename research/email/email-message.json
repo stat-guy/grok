@@ -1,0 +1,164 @@
+{
+  "historyId": "35702958",
+  "id": "19cc096e53f6ec54",
+  "internalDate": "1772757639000",
+  "labelIds": [
+    "YELLOW_STAR",
+    "STARRED",
+    "CATEGORY_UPDATES",
+    "INBOX"
+  ],
+  "payload": {
+    "body": {
+      "size": 0
+    },
+    "filename": "",
+    "headers": [
+      {
+        "name": "Delivered-To",
+        "value": "a.kar.wright@gmail.com"
+      },
+      {
+        "name": "Received",
+        "value": "by 2002:a05:6a11:9d0a:b0:6ae:fada:ab8a with SMTP id nq10csp1352436pxc;        Thu, 5 Mar 2026 16:40:40 -0800 (PST)"
+      },
+      {
+        "name": "X-Received",
+        "value": "by 2002:a17:903:1968:b0:2ae:8062:8362 with SMTP id d9443c01a7336-2ae82266d9fmr4259605ad.0.1772757640490;        Thu, 05 Mar 2026 16:40:40 -0800 (PST)"
+      },
+      {
+        "name": "ARC-Seal",
+        "value": "i=1; a=rsa-sha256; t=1772757640; cv=none;        d=google.com; s=arc-20240605;        b=bvm4WqZH3BihhZUxqqh9UvqNyhbjqQONA9hjSnHscttQpacT3fbCKJ37GPq2jy4wtm         iuz6sWIj58eU1CdoyZ6dY4+Py6xVVx6y4vB94ylx2iSCjfI4sx+LRVclJI1MvC+mMtjo         XhpPdB3bUePcG4caQn8S8VxbAz/SxfUyo2trirFTafWt+9VP0EnoP3KvZNkZGsjUW/n4         hcxuEriw3mlnC30LvlBoiL0gs3lcxerLo6VIs2PRg8gfM1TDH3Gwuzte7yAJRUVDgc+s         fqfsoUbrKrTBPkpteLYGLMpOmzvKtT6E+Qqz8DeQY4yTB7BfiUrtiVUYTgaryoVAFGDO         MUFA=="
+      },
+      {
+        "name": "ARC-Message-Signature",
+        "value": "i=1; a=rsa-sha256; c=relaxed/relaxed; d=google.com; s=arc-20240605;        h=to:subject:message-id:mime-version:from:date:dkim-signature         :dkim-signature;        bh=skvd3g7AG5ep2A1O1/Po1Jb81RIbyiITH8582p56dMo=;        fh=xQ4slsZF3x6YYGJuZF7eFMZJycF32ZirsX7exaZIHpw=;        b=g0VnRcx7d3j8X4aTQUsp7Q7xeREbJXAeMLFbiYhA4jU9Mis17if+nmhAGx7ZXT92/x         wxcG+9IUOr8fcPVcRmUiaKeNcglrxItdIIVn7ahYviWJzJeNnJdR6uigsaaeRbAimrVS         yrLrIK7Zc2lnlLzC+VUzpcKCoYauZguVFB1IFeUDPy5e6AVL7CYv2ABFL0g7FWBRMnB3         BgQMHBHjzT/63ILMNG2zl8/RgBfVGMUaa+iExOFihzk3jL4xkapNAPeD86bwPhjVtjYt         22gy1PWR9n48soztY4yAFtgAFMepU1KH9b+hw3erPZbvtUNZ+SHTOvM6DjXsh1TJqCO3         XYTA==;        dara=google.com"
+      },
+      {
+        "name": "ARC-Authentication-Results",
+        "value": "i=1; mx.google.com;       dkim=pass header.i=@x.ai header.s=s1 header.b=Mz243sbe;       dkim=pass header.i=@sendgrid.info header.s=smtpapi header.b=sKIZ0y2C;       spf=pass (google.com: domain of bounces+48456360-12b3-a.kar.wright=gmail.com@em7846.x.ai designates 159.183.98.243 as permitted sender) smtp.mailfrom=\"bounces+48456360-12b3-a.kar.wright=gmail.com@em7846.x.ai\";       dmarc=pass (p=QUARANTINE sp=QUARANTINE dis=NONE) header.from=x.ai"
+      },
+      {
+        "name": "Return-Path",
+        "value": "<bounces+48456360-12b3-a.kar.wright=gmail.com@em7846.x.ai>"
+      },
+      {
+        "name": "Received",
+        "value": "from wfbtsnfp.outbound-mail.sendgrid.net (wfbtsnfp.outbound-mail.sendgrid.net. [159.183.98.243])        by mx.google.com with ESMTPS id d9443c01a7336-2ae55f53eedsi199277335ad.10.2026.03.05.16.40.39        for <a.kar.wright@gmail.com>        (version=TLS1_3 cipher=TLS_AES_128_GCM_SHA256 bits=128/128);        Thu, 05 Mar 2026 16:40:40 -0800 (PST)"
+      },
+      {
+        "name": "Received-SPF",
+        "value": "pass (google.com: domain of bounces+48456360-12b3-a.kar.wright=gmail.com@em7846.x.ai designates 159.183.98.243 as permitted sender) client-ip=159.183.98.243;"
+      },
+      {
+        "name": "Authentication-Results",
+        "value": "mx.google.com;       dkim=pass header.i=@x.ai header.s=s1 header.b=Mz243sbe;       dkim=pass header.i=@sendgrid.info header.s=smtpapi header.b=sKIZ0y2C;       spf=pass (google.com: domain of bounces+48456360-12b3-a.kar.wright=gmail.com@em7846.x.ai designates 159.183.98.243 as permitted sender) smtp.mailfrom=\"bounces+48456360-12b3-a.kar.wright=gmail.com@em7846.x.ai\";       dmarc=pass (p=QUARANTINE sp=QUARANTINE dis=NONE) header.from=x.ai"
+      },
+      {
+        "name": "DKIM-Signature",
+        "value": "v=1; a=rsa-sha256; c=relaxed/relaxed; d=x.ai; h=content-type:date:from:mime-version:subject:to:cc:content-type:date: feedback-id:from:subject:to; s=s1; bh=skvd3g7AG5ep2A1O1/Po1Jb81RIbyiITH8582p56dMo=; b=Mz243sbeOGFSNL6i/Y9gAhCW2csTc8UIupYsOJHnrKTo7QMtR4zmRE4vXNH8bdyfCTp8 B4kak8PLsERiSRV/n3zvn/pkqbFmjkSo1ThX1Z6AjsTLejs+sL6AECWPryEad6yplzpuYY aA7jEjxfylqZgdEuh0RxNFuTOkM26w/aLJp5DNZlXCgc4VS++lDNyVwS4KZv8SYTZsD0Rw gQa1MBt40zEjO9dtGxEBVj/q0eUJVeOyPwga+Bv5b6gn9nyGxIubedYz+B69CNFmB+BMuv 4M4lOYQbln8Gzn18CUXFh0MQ3OjywNQ5fKDgjo8CD5EV/iQbIO8DKI1WPM8JuFjQ=="
+      },
+      {
+        "name": "DKIM-Signature",
+        "value": "v=1; a=rsa-sha256; c=relaxed/relaxed; d=sendgrid.info; h=content-type:date:from:mime-version:subject:to:cc:content-type:date: feedback-id:from:subject:to; s=smtpapi; bh=skvd3g7AG5ep2A1O1/Po1Jb81RIbyiITH8582p56dMo=; b=sKIZ0y2Cyt/z3O3Ofok4Oua9s14Dc9yZ8AtI4PQEJTTluIY2FsmC/fMXcWXR1PjzUvtG VWi4ZWMm9Myptq5R57UvFQYe8IPkpXmgnK3kS5bIJ737pQB1UoJBVZZ57aOcruhcMmpOOF ltn3L5AogAmMvbsff22vaHbEXBa2L0yFY="
+      },
+      {
+        "name": "Received",
+        "value": "by recvd-546686db75-hjhn8 with SMTP id recvd-546686db75-hjhn8-1-69AA2287-2A 2026-03-06 00:40:39.29495414 +0000 UTC m=+6748160.976172735"
+      },
+      {
+        "name": "Received",
+        "value": "from NDg0NTYzNjA (unknown) by geopod-ismtpd-9 (SG) with HTTP id vhPFoD3eSuWUgyWNitWO9g Fri, 06 Mar 2026 00:40:39.240 +0000 (UTC)"
+      },
+      {
+        "name": "Content-Type",
+        "value": "multipart/mixed; boundary=a505a50613776bbeaceea9718da29625298bc2d030a92a31362b63805536"
+      },
+      {
+        "name": "Date",
+        "value": "Fri, 06 Mar 2026 00:40:39 +0000 (UTC)"
+      },
+      {
+        "name": "From",
+        "value": "xAI <no-reply@x.ai>"
+      },
+      {
+        "name": "Mime-Version",
+        "value": "1.0"
+      },
+      {
+        "name": "Message-ID",
+        "value": "<vhPFoD3eSuWUgyWNitWO9g@geopod-ismtpd-9>"
+      },
+      {
+        "name": "Subject",
+        "value": "Grok 4.20 Beta Early Access"
+      },
+      {
+        "name": "X-SG-EID",
+        "value": "u001.j0utVtw4renIFk3Znhv7jVqQVtouTYMwU4lkyZeSK2aziwEg6E3BrKohDycGqygXqaqXjBVFMc+4LlhCssM6L9UIPohb43Ebw3fGOkb7kGkjUWcewQr2/lvh7Kubg21R28IWClp+E6fRMAjmK4U8NBJu/tFlUpk1pulQhatvV35mfKCY2cbIPBUB+WX/Mr9JFqZl3nNPZ7wVXz/1SOrhz7Frf0QwskOD6GD9KdHx4cE="
+      },
+      {
+        "name": "To",
+        "value": "a.kar.wright@gmail.com"
+      },
+      {
+        "name": "X-Entity-ID",
+        "value": "u001.pK5sV1g5CUO+gQq3J0vDjg=="
+      }
+    ],
+    "mimeType": "multipart/mixed",
+    "partId": "",
+    "parts": [
+      {
+        "body": {
+          "data": "PHA-SGkhPC9wPg0KPHA-VGhpcyBpcyB0aGUgeEFJIEFQSSB0ZWFtLiBXZSdyZSBleGNpdGVkIHRvIHNoYXJlIHdpdGggeW91IGV4Y2x1c2l2ZSBlYXJseSBhY2Nlc3MgdG8gZXhwZXJpbWVudGFsIGJldGEgdmFyaWFudHMgb2YgR3JvayA0LjIwLjwvcD4NCjxwPklmIHlvdSB2aXNpdCBodHRwOi8vY29uc29sZS54LmFpL3RlYW0vZGVmYXVsdC9tb2RlbHMsIHlvdSdsbCBzZWUgdGhyZWUgbmV3IG1vZGVsIHNsdWdzOjwvcD4NCjx1bD4NCjxsaT5ncm9rLTQuMjAtZXhwZXJpbWVudGFsLWJldGEtMDMwNC1yZWFzb25pbmc8L2xpPg0KPGxpPmdyb2stNC4yMC1leHBlcmltZW50YWwtYmV0YS0wMzA0LW5vbi1yZWFzb25pbmc8L2xpPg0KPGxpPmdyb2stNC4yMC1tdWx0aS1hZ2VudC1leHBlcmltZW50YWwtYmV0YS0wMzA0PC9saT4NCjwvdWw-DQo8cD5XZSd2ZSBhdHRhY2hlZCBhIFBERiB3aXRoIGZ1bGwgaW5zdHJ1Y3Rpb25zIGZvciB1c2luZyB0aGVzZSBlYXJseSBjaGVja3BvaW50cy48L3A-DQo8cD5XZeKAmXJlIHN0aWxsIHRyYWluaW5nIHRoZSBtb2RlbHMgYWhlYWQgb2Ygb3VyIGJyb2FkZXIgcHVibGljIGxhdW5jaCwgYW5kIHlvdXIgZmVlZGJhY2sgaXMgaW5jcmVkaWJseSB2YWx1YWJsZSBpbiB0aGlzIGZpbmFsIHBoYXNlLiBQbGVhc2UgdXNlIHRoaXMgZm9ybSAobXVsdGlwbGUgc3VibWlzc2lvbnMgYXJlIGVuY291cmFnZWQpIHRvIHN1Ym1pdCBhbnkgZmVlZGJhY2sgYXMgeW91IHRlc3Q6PC9wPg0KPHA-aHR0cHM6Ly9mb3Jtcy5nbGUvMWRrdGVjZ0p2NndVNE1SQTg8L3A-DQo8cD5QbGVhc2UgYWxzbyBmZWVsIGZyZWUgdG8gc2hhcmUgYW55IGZlZWRiYWNrIHZpYSBEaXNjb3JkOjwvcD4NCjxwPmh0dHBzOi8vZGlzY29yZC5jb20vaW52aXRlL3gtYWk8L3A-DQo8cD5JbXBvcnRhbnQgRGlzY2xhaW1lcjogVGhlIGZvbGxvd2luZyBlYXJseSBhY2Nlc3MgbW9kZWxzIGFyZSBoaWdobHkgZXhwZXJpbWVudGFsIGFuZCBzaG91bGQgbm90IGJlIGNvbnNpZGVyZWQgcmVwcmVzZW50YXRpdmUgb2YgdGhlIGZpbmFsIEdyb2sgNC4yMCBtb2RlbHPigJkgcGVyZm9ybWFuY2UuIEFzIHRoaXMgaXMgYSBwdWJsaWMgYmV0YSBwaGFzZSwgdGhlc2UgbW9kZWxzIGFyZSBub3QgcHJvZHVjdGlvbi1yZWFkeS4gUGxlYXNlIGFudGljaXBhdGUgcm91Z2ggZWRnZXMsIHVuZXhwZWN0ZWQgYmVoYXZpb3IsIGFuZCBwb3NzaWJsZSBwZXJpb2RzIG9mIGRvd250aW1lIG9yIGluc3RhYmlsaXR5LjwvcD4NCjxwPlRoYW5rIHlvdSBzbyBtdWNoIGZvciBiZWluZyBwYXJ0IG9mIHRoaXMgZWFybHkgYWNjZXNzIHRlc3RpbmcgcGhhc2UhPC9wPg0KPHA-Q2hlZXJzLDwvcD4NCjxwPlRoZSB4QUkgVGVhbTwvcD4=",
+          "size": 1352
+        },
+        "filename": "",
+        "headers": [
+          {
+            "name": "Content-Transfer-Encoding",
+            "value": "quoted-printable"
+          },
+          {
+            "name": "Content-Type",
+            "value": "text/html; charset=utf-8"
+          },
+          {
+            "name": "Mime-Version",
+            "value": "1.0"
+          }
+        ],
+        "mimeType": "text/html",
+        "partId": "0"
+      },
+      {
+        "body": {
+          "attachmentId": "ANGjdJ9oNlTQAL_Hub_LOgYUh-OSfCocqWd1jyXNSRc8sqCqx-8GzlQnj7jr-ScF1i757ld_Gv-OqZZgOXkZwIl2QWLlC9A2KLBQa4HsW4GFqcThoGhHXBjiXBJw2n7vge9Bhiv8bLnohhn4VrmNNPyoD85iiU4GN2OdoiT2nOye-joDVtoRXl6n7dPDiaK1YHSv3jAoY5q8UGQ1_lbY6tPWNJCI3iuEKLglfcVds9jkPW24CFIkx1ZWHc6Ui6mEko6vHrE-_Juz3Zahvi23kRNiH2L43SN0nbtsWGED0v8--C5C3s3uwRt253NoKenlvEO-ZwoOMpyOzqWH3nApO1O3F31zm0kBnPD_qRa9qx6No_Q1Ikx3fjIQNeqKDTGEbhKv7a5RJx4_yPkkq2tV",
+          "size": 286353
+        },
+        "filename": "grok-4.20-experimental-beta-0304-early-access-guide.pdf",
+        "headers": [
+          {
+            "name": "Content-Disposition",
+            "value": "attachment; filename=\"grok-4.20-experimental-beta-0304-early-access-guide.pdf\""
+          },
+          {
+            "name": "Content-Transfer-Encoding",
+            "value": "base64"
+          },
+          {
+            "name": "Content-Type",
+            "value": "application/pdf; name=\"grok-4.20-experimental-beta-0304-early-access-guide.pdf\""
+          }
+        ],
+        "mimeType": "application/pdf",
+        "partId": "1"
+      }
+    ]
+  },
+  "sizeEstimate": 398960,
+  "snippet": "Hi! This is the xAI API team. We&#39;re excited to share with you exclusive early access to experimental beta variants of Grok 4.20. If you visit http://console.x.ai/team/default/models, you&#39;ll see",
+  "threadId": "19cc096e53f6ec54"
+}

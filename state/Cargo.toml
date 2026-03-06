@@ -1,0 +1,18 @@
+[package]
+name = "grok-state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+uuid.workspace = true
+grok-config = { path = "../config" }
+grok-modes = { path = "../modes" }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,25 @@
+[package]
+name = "grok-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "grok"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dirs.workspace = true
+uuid.workspace = true
+grok-config = { path = "../config" }
+grok-exec = { path = "../exec" }
+grok-mcp-client = { path = "../mcp-client" }
+grok-modes = { path = "../modes" }
+grok-skills = { path = "../skills" }
+grok-state = { path = "../state" }
+grok-tui = { path = "../tui" }
+
+[dev-dependencies]
+serde_json.workspace = true

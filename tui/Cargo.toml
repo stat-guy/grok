@@ -1,0 +1,16 @@
+[package]
+name = "grok-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+crossterm.workspace = true
+dirs.workspace = true
+grok-config = { path = "../config" }
+grok-modes = { path = "../modes" }
+grok-state = { path = "../state" }
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
