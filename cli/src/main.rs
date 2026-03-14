@@ -14,6 +14,7 @@ use grok_tui::{
 };
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use uuid::Uuid;
 
 #[derive(Debug, Parser)]
@@ -46,6 +47,8 @@ enum Command {
     Mcp(McpArgs),
     Sandbox(ListCommand),
     LoginStatus,
+    /// Recompile and reinstall grok from source, then show what changed.
+    Update,
 }
 
 #[derive(Debug, Args)]
@@ -130,6 +133,7 @@ fn main() -> anyhow::Result<()> {
             println!("configured xAI API key looks present");
             Ok(())
         }
+        Some(Command::Update) => handle_update_command(),
     }
 }
 
@@ -199,6 +203,108 @@ fn handle_mcp_command(config: &mut Config, args: McpArgs) -> anyhow::Result<()> 
         }
     }
     Ok(())
+}
+
+fn handle_update_command() -> anyhow::Result<()> {
+    // Source root and current commit are baked in at compile time.
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .context("failed to resolve workspace root from CARGO_MANIFEST_DIR")?;
+    let built_at_commit = env!("GROK_BUILD_COMMIT");
+    let current_version = env!("CARGO_PKG_VERSION");
+    let current_exe = std::env::current_exe().context("failed to locate current executable")?;
+
+    // Show what commits are new since this binary was built.
+    let pending = pending_commits(workspace_root, built_at_commit);
+
+    println!("grok v{current_version} (built at {built_at_commit})");
+    println!("source: {}", workspace_root.display());
+    println!("install: {}", current_exe.display());
+
+    match &pending {
+        Ok(commits) if commits.is_empty() => {
+            println!("Already up to date — no new commits since last build.");
+        }
+        Ok(commits) => {
+            println!("\n{} new commit(s) since last build:", commits.len());
+            for line in commits {
+                println!("  {line}");
+            }
+        }
+        Err(_) => {
+            println!("(could not read git log — proceeding with build)");
+        }
+    }
+
+    println!("\nBuilding release binary...");
+    let status = std::process::Command::new("cargo")
+        .args(["build", "--release", "-p", "grok-cli"])
+        .current_dir(workspace_root)
+        .stdin(Stdio::null())
+        .status()
+        .context("failed to launch cargo — is it in PATH?")?;
+
+    if !status.success() {
+        anyhow::bail!("cargo build failed — see errors above");
+    }
+
+    let new_binary = workspace_root.join("target/release/grok");
+    anyhow::ensure!(
+        new_binary.exists(),
+        "build succeeded but binary not found at {}",
+        new_binary.display()
+    );
+
+    // Atomically replace the running binary by writing to a temp file next to it
+    // then renaming, which is an atomic operation on macOS.
+    let tmp_path = current_exe.with_extension("update_tmp");
+    std::fs::copy(&new_binary, &tmp_path)
+        .with_context(|| format!("failed to copy binary to {}", tmp_path.display()))?;
+    std::fs::rename(&tmp_path, &current_exe)
+        .with_context(|| format!("failed to install to {}", current_exe.display()))?;
+
+    // Ask the freshly installed binary for its version.
+    let new_version_out = std::process::Command::new(&current_exe)
+        .arg("--version")
+        .output()
+        .context("failed to query new binary version")?;
+    let new_version = String::from_utf8_lossy(&new_version_out.stdout)
+        .trim()
+        .to_string();
+
+    println!("\nInstalled: {new_version}");
+
+    if let Ok(commits) = &pending {
+        if !commits.is_empty() {
+            println!("{} change(s) included in this build.", commits.len());
+        }
+    }
+
+    Ok(())
+}
+
+/// Returns the list of `git log --oneline` lines from `since_commit` to HEAD.
+/// Empty vec means the tree is already at that commit.
+fn pending_commits(repo: &Path, since_commit: &str) -> anyhow::Result<Vec<String>> {
+    if since_commit == "unknown" {
+        return Ok(Vec::new());
+    }
+    let out = std::process::Command::new("git")
+        .args([
+            "-C",
+            &repo.to_string_lossy(),
+            "log",
+            "--oneline",
+            &format!("{since_commit}..HEAD"),
+        ])
+        .output()
+        .context("git log failed")?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    Ok(text
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 fn print_mcp_servers(config: &Config) {

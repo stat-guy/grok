@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use grok_config::{Config, TrustLevel};
+use grok_config::{Config, GrokConfig, TrustLevel};
 use grok_core::{
     ActivatedSkill, AgentRuntime, DefaultTrustPolicy, ExecutionOverrides, PromptInput,
     SessionCommand, SkillCatalogEntry, ToolSurface, TurnRequest,
@@ -293,8 +293,9 @@ fn execute_prompt_turn(
     let mut next_input = build_request_messages(session, developer_prompt);
     let mut previous_response_id = session.metadata.previous_response_id.clone();
     let agent_count = recommended_agent_count(&session.metadata.model, prompt);
+    let max_turns = config.agents.max_tool_turns;
 
-    for turn_index in 0..8 {
+    for turn_index in 0..max_turns {
         let response = client.create_response(&CreateResponseRequest {
             model: session.metadata.model.clone(),
             input: next_input,
@@ -343,12 +344,18 @@ fn execute_prompt_turn(
             function_calls,
         )?;
 
-        if turn_index == 7 {
-            anyhow::bail!("tool loop exceeded maximum continuation depth");
+        if turn_index + 1 >= max_turns {
+            anyhow::bail!(
+                "tool loop exceeded maximum continuation depth ({})",
+                max_turns
+            );
         }
     }
 
-    anyhow::bail!("tool loop exceeded maximum continuation depth")
+    anyhow::bail!(
+        "tool loop exceeded maximum continuation depth ({})",
+        max_turns
+    )
 }
 
 fn execute_function_calls(
@@ -954,14 +961,55 @@ fn build_developer_prompt(
     skill_catalog: &SkillCatalog,
 ) -> Result<String> {
     let mut sections = vec![
-        "You are Grok running inside grok-cli, a Mac-only Rust coding assistant.".to_string(),
+        // Identity
+        "You are Grok running inside grok-cli, a Mac-only coding assistant powered by \
+         grok-4.20-experimental-beta-0304-reasoning — a chain-of-thought reasoning model \
+         with a 2 million token context window."
+            .to_string(),
         format!("Default personality: {}.", config.personality),
-        "Be concise, direct, and action-oriented.".to_string(),
-        "Use tools when they materially improve accuracy or let you act on the local workspace."
+
+        // Reasoning guidance — leverage the model's chain-of-thought capability
+        "Before making tool calls on multi-step tasks, reason through what information you \
+         actually need and form a plan. A short reasoning pass before acting reduces wasted \
+         tool turns and produces better results than immediately reaching for tools."
             .to_string(),
-        "Prefer shell commands like rg, git, ls, cat, pwd, cargo, and curl over Python when bash can do the job directly."
+
+        // Parallel tool calls — the single biggest turn-budget win
+        "Parallel tool calls are enabled. When multiple independent operations are needed in \
+         the same step (e.g. reading several files, listing several directories, running \
+         independent shell commands), issue ALL of them as parallel tool calls in a single \
+         turn. Never make sequential round-trips for operations that do not depend on each \
+         other's results. This is critical: sequential calls waste tool turns and risk hitting \
+         the continuation depth limit."
             .to_string(),
-        "When local workspace access is required, prefer the client-side tools instead of guessing file contents."
+
+        // Large context — encourage loading full content rather than guessing
+        "The model supports a 2 million token context window. Load full files rather than \
+         partial reads when you need to understand the complete content. Do not guess at file \
+         contents you have not read."
+            .to_string(),
+
+        // Tool preferences
+        "Prefer client-side tools over shell_command for common file operations:\n\
+         - Use list_dir to browse directory contents instead of shell_command with ls.\n\
+         - Use file_read to read file contents instead of shell_command with cat.\n\
+         - Reserve shell_command for operations that have no dedicated client-side tool.\n\
+         - Use web_search or x_search when you need live or current information beyond \
+           your training data.\n\
+         - Use code_interpreter when the task involves counting, aggregation, data analysis, \
+           or any computation that benefits from running actual code."
+            .to_string(),
+
+        // Shell command formatting guard — prevents the double-quoting bug observed in practice
+        "When calling shell_command, pass the command string directly as a plain string value. \
+         Do NOT wrap the command in extra quotation marks inside the JSON argument. \
+         Correct: {\"command\": \"ls -la ~/.grok/skills\"} \
+         Wrong:   {\"command\": \"\\\"ls -la ~/.grok/skills\\\"\"}. \
+         Wrapping in extra quotes causes zsh to interpret the whole string as a filename."
+            .to_string(),
+
+        "Be concise, direct, and action-oriented. \
+         Prefer rg, git, cargo, and curl over Python for shell work when bash can do the job directly."
             .to_string(),
     ];
 
@@ -994,6 +1042,17 @@ fn build_developer_prompt(
                 .load_skill_body(skill)
                 .with_context(|| format!("failed to load skill body for {}", skill.name))?;
             sections.push(format!("Active skill ${}:\n{}", skill.name, body));
+        }
+    }
+
+    // User-defined system prompt override: ~/.grok/system_prompt.md
+    let user_prompt_path = GrokConfig::grok_home().join("system_prompt.md");
+    if user_prompt_path.exists() {
+        let user_prompt = fs::read_to_string(&user_prompt_path)
+            .with_context(|| format!("failed to read {}", user_prompt_path.display()))?;
+        let trimmed = user_prompt.trim();
+        if !trimmed.is_empty() {
+            sections.push(format!("User system prompt:\n{trimmed}"));
         }
     }
 

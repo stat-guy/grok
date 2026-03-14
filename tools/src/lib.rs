@@ -96,6 +96,7 @@ pub enum ToolKind {
     ShellCommand,
     FileRead,
     FileWrite,
+    ListDir,
     ApplyPatch,
     UpdateSession,
     SpawnAgent,
@@ -336,6 +337,7 @@ impl ToolDispatcher {
                 ToolKind::ShellCommand
                 | ToolKind::FileRead
                 | ToolKind::FileWrite
+                | ToolKind::ListDir
                 | ToolKind::ApplyPatch => Some(ToolContract {
                     spec: spec.clone(),
                     parameters: spec.parameters_schema(),
@@ -385,6 +387,7 @@ impl ToolDispatcher {
             ToolKind::ShellCommand => self.exec_shell(spec, request, context)?,
             ToolKind::FileRead => self.exec_file_read(spec, request, context)?,
             ToolKind::FileWrite => self.exec_file_write(spec, request, context)?,
+            ToolKind::ListDir => self.exec_list_dir(spec, request, context)?,
             ToolKind::ApplyPatch => self.exec_apply_patch(spec, request, context)?,
             ToolKind::UpdateSession | ToolKind::SpawnAgent => {
                 return Err(ToolDispatchError::UnknownTool {
@@ -401,6 +404,7 @@ impl ToolDispatcher {
         self.catalog.get(tool_name).or_else(|| match tool_name {
             "read_file" => self.catalog.get("file_read"),
             "write_file" => self.catalog.get("file_write"),
+            "list_directory" | "ls" => self.catalog.get("list_dir"),
             other => self.catalog.get(other),
         })
     }
@@ -486,7 +490,7 @@ impl ToolDispatcher {
                     Ok(ToolAction::RunMutatingCommand)
                 }
             }
-            ToolKind::FileRead => Ok(ToolAction::ReadFile),
+            ToolKind::FileRead | ToolKind::ListDir => Ok(ToolAction::ReadFile),
             ToolKind::FileWrite => Ok(ToolAction::WriteFile),
             ToolKind::ApplyPatch => Ok(ToolAction::ApplyPatch),
             ToolKind::UpdateSession | ToolKind::SpawnAgent => Ok(ToolAction::SpawnAgent),
@@ -625,6 +629,85 @@ impl ToolDispatcher {
         }))
     }
 
+    fn exec_list_dir(
+        &self,
+        spec: &ToolSpec,
+        request: &ToolCallRequest,
+        context: &ToolExecutionContext,
+    ) -> Result<Value, ToolDispatchError> {
+        let args: ListDirArgs =
+            serde_json::from_str(&request.arguments_json).map_err(|source| {
+                ToolDispatchError::InvalidArguments {
+                    tool: spec.name.clone(),
+                    source,
+                }
+            })?;
+        let path = self.resolve_existing_path(spec, context, Path::new(&args.path))?;
+        let read_dir = fs::read_dir(&path).map_err(|source| ToolDispatchError::Io {
+            tool: spec.name.clone(),
+            source,
+        })?;
+
+        let show_hidden = args.hidden.unwrap_or(false);
+        let mut entries: Vec<Value> = Vec::new();
+
+        for entry in read_dir {
+            let entry = entry.map_err(|source| ToolDispatchError::Io {
+                tool: spec.name.clone(),
+                source,
+            })?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !show_hidden && name.starts_with('.') {
+                continue;
+            }
+            let metadata = entry.metadata().map_err(|source| ToolDispatchError::Io {
+                tool: spec.name.clone(),
+                source,
+            })?;
+            let kind = if metadata.is_dir() {
+                "dir"
+            } else if metadata.is_symlink() {
+                "symlink"
+            } else {
+                "file"
+            };
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| unix_secs_to_iso(d.as_secs()));
+            let mut obj = serde_json::json!({
+                "name": name,
+                "kind": kind,
+            });
+            if metadata.is_file() {
+                obj["size"] = metadata.len().into();
+            }
+            if let Some(m) = modified {
+                obj["modified"] = m.into();
+            }
+            entries.push(obj);
+            if entries.len() >= 500 {
+                break;
+            }
+        }
+
+        // dirs first, then alphabetical by name
+        entries.sort_by_key(|e| {
+            let kind_order: u8 = if e["kind"] == "dir" { 0 } else { 1 };
+            let name = e["name"].as_str().unwrap_or("").to_string();
+            (kind_order, name)
+        });
+
+        let count = entries.len();
+        Ok(json!({
+            "ok": true,
+            "path": path.display().to_string(),
+            "entries": entries,
+            "count": count,
+        }))
+    }
+
     fn exec_apply_patch(
         &self,
         spec: &ToolSpec,
@@ -752,6 +835,13 @@ struct FileWriteArgs {
 }
 
 #[derive(Debug, Deserialize)]
+struct ListDirArgs {
+    path: String,
+    #[serde(default)]
+    hidden: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
 struct ApplyPatchArgs {
     patch: String,
     #[serde(default)]
@@ -784,6 +874,19 @@ pub fn default_tool_specs() -> Vec<ToolSpec> {
                 max_input_bytes: 8 * 1024,
                 max_output_bytes: 256 * 1024,
                 timeout_ms: 30 * 1000,
+                schema: ToolSchema::JsonObject,
+                exact_schema_required: true,
+            },
+        },
+        ToolSpec {
+            name: "list_dir".to_string(),
+            description: "List the contents of a local directory, returning each entry's name, kind (file/dir/symlink), size, and last-modified time. Prefer this over shell_command for directory listings.".to_string(),
+            kind: ToolKind::ListDir,
+            mutation_policy: ToolMutationPolicy::ReadOnly,
+            boundaries: ToolBoundaryConfig {
+                max_input_bytes: 8 * 1024,
+                max_output_bytes: 256 * 1024,
+                timeout_ms: 15 * 1000,
                 schema: ToolSchema::JsonObject,
                 exact_schema_required: true,
             },
@@ -866,6 +969,15 @@ pub fn tool_json_schema(tool_name: &str) -> Option<Value> {
             "required": ["path"],
             "additionalProperties": false
         }),
+        "list_dir" | "list_directory" | "ls" => json!({
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "Absolute or workspace-relative directory path." },
+                "hidden": { "type": "boolean", "description": "Include hidden entries (names starting with '.'). Default false." }
+            },
+            "required": ["path"],
+            "additionalProperties": false
+        }),
         "file_write" | "write_file" => json!({
             "type": "object",
             "properties": {
@@ -923,6 +1035,21 @@ pub fn default_builtin_mcp_policy(
     (configs, policy)
 }
 
+fn expand_tilde(path: &Path) -> PathBuf {
+    if let Some(s) = path.to_str() {
+        if let Some(rest) = s.strip_prefix("~/") {
+            if let Some(home) = dirs::home_dir() {
+                return home.join(rest);
+            }
+        } else if s == "~" {
+            if let Some(home) = dirs::home_dir() {
+                return home;
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
 fn resolve_path(
     spec: &ToolSpec,
     context: &ToolExecutionContext,
@@ -930,10 +1057,11 @@ fn resolve_path(
     create: bool,
 ) -> Result<PathBuf, ToolDispatchError> {
     let jail = workspace_jail(&spec.name, context)?;
+    let candidate = expand_tilde(candidate);
     let absolute = if candidate.is_absolute() {
-        candidate.to_path_buf()
+        candidate
     } else {
-        context.session_cwd.join(candidate)
+        context.session_cwd.join(&candidate)
     };
     let resolved = if create {
         context.policy.resolve_write_path(&jail, &absolute)
@@ -1174,6 +1302,36 @@ fn extract_patch_paths(patch: &str) -> Vec<String> {
         })
         .filter(|path| !path.is_empty())
         .collect()
+}
+
+fn unix_secs_to_iso(secs: u64) -> String {
+    // Minimal RFC 3339 / ISO 8601 formatter without external crates.
+    const SECS_PER_MIN: u64 = 60;
+    const SECS_PER_HOUR: u64 = 3600;
+    const SECS_PER_DAY: u64 = 86400;
+
+    let days_since_epoch = secs / SECS_PER_DAY;
+    let time_of_day = secs % SECS_PER_DAY;
+    let hour = time_of_day / SECS_PER_HOUR;
+    let minute = (time_of_day % SECS_PER_HOUR) / SECS_PER_MIN;
+    let second = time_of_day % SECS_PER_MIN;
+
+    // Civil-date algorithm (Gregorian calendar) from Howard Hinnant.
+    let z = days_since_epoch as i64 + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        y, m, d, hour, minute, second
+    )
 }
 
 fn normalize_patch_path(path: &str) -> &Path {

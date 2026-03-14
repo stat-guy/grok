@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+dirs.workspace = true
 grok-mcp-client = { path = "../mcp-client" }
 grok-modes = { path = "../modes" }
 grok-sandbox-macos = { path = "../sandbox-macos" }

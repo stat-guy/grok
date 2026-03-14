@@ -109,6 +109,16 @@ pub struct FeatureFlags {
 pub struct AgentSettings {
     pub max_threads: usize,
     pub max_depth: usize,
+    /// Maximum number of sequential tool-call turns per prompt. Raise this if the model
+    /// needs more rounds to complete complex tasks (e.g. 16). Default: 16.
+    #[serde(default = "AgentSettings::default_max_tool_turns")]
+    pub max_tool_turns: usize,
+}
+
+impl AgentSettings {
+    fn default_max_tool_turns() -> usize {
+        16
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +186,7 @@ impl Default for AgentSettings {
         Self {
             max_threads: 8,
             max_depth: 2,
+            max_tool_turns: Self::default_max_tool_turns(),
         }
     }
 }
