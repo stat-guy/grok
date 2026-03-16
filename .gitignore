@@ -1,8 +1,14 @@
 target/
 .DS_Store
 .grok/
+.claude/
+.gemini/
+.entire/
 terminal-test-workspace/
 .tmp-live-tool/
 artifacts/
 tmp/
 *.rej
+.env
+.env.*
+*.local.json
