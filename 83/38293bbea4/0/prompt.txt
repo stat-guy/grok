@@ -100,3 +100,7 @@ A trailing `\n` correctly produces a final empty row (via `split('\n')` yielding
 <usage><total_tokens>35117</total_tokens><tool_uses>28</tool_uses><duration_ms>244104</duration_ms></usage>
 </task-notification>
 Full transcript available at: /private/tmp/claude-501/-Users-kairi-grok-cli-build/48962e24-eb71-4555-8cf4-c1b599f12ee3/tasks/a6091d07a7a56df42.output
+
+---
+
+yes please handle the merge of all three worktrees into main now
