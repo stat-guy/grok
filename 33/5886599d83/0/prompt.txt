@@ -3,3 +3,7 @@ amazing now using the gh cli please create a new github page at stat-guy/grok ha
 ---
 
 amazing write-up, maybe add-in why someone should install the grok-x skill currently setup at <~/.grok/skills/grok-x> to enhance one's experience with the cli
+
+---
+
+excellent work you may push now
