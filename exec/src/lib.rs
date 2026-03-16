@@ -54,7 +54,6 @@ impl SessionRoute {
     }
 }
 
-#[derive(Debug, Clone)]
 pub struct ExecRequest {
     pub route: SessionRoute,
     pub input: ExecInput,
@@ -62,6 +61,34 @@ pub struct ExecRequest {
     pub auto: bool,
     pub activated_skill: Option<String>,
     pub attachments: Vec<FileAttachment>,
+    pub on_tool_event: Option<Box<dyn Fn(ToolEvent) + Send>>,
+}
+
+impl std::fmt::Debug for ExecRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecRequest")
+            .field("route", &self.route)
+            .field("input", &self.input)
+            .field("cwd", &self.cwd)
+            .field("auto", &self.auto)
+            .field("activated_skill", &self.activated_skill)
+            .field("attachments", &self.attachments)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Clone for ExecRequest {
+    fn clone(&self) -> Self {
+        Self {
+            route: self.route.clone(),
+            input: self.input.clone(),
+            cwd: self.cwd.clone(),
+            auto: self.auto,
+            activated_skill: self.activated_skill.clone(),
+            attachments: self.attachments.clone(),
+            on_tool_event: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +97,29 @@ pub struct ExecSession {
     pub status_header: Vec<String>,
     pub note: Option<String>,
     pub streamed_output: bool,
+    /// True when the model emitted a `<proposed_plan>` block while in plan mode.
+    /// The caller should show an approval prompt before continuing.
+    pub plan_ready: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum ToolEvent {
+    Started {
+        name: String,
+        args_preview: String,
+    },
+    Finished {
+        name: String,
+        elapsed_secs: f64,
+        success: bool,
+        exit_code: Option<i32>,
+        auto_normalized_arguments: Vec<String>,
+    },
+    /// Emitted after each tool-turn iteration so the TUI can show the remaining budget.
+    TurnBudget {
+        turns_used: usize,
+        max_turns: usize,
+    },
 }
 
 impl ExecSession {
@@ -115,6 +165,7 @@ where
 
     let mut note = None;
     let mut streamed_output = false;
+    let mut collected_output = String::new();
 
     if let Some(skill_name) = &request.activated_skill {
         apply_runtime_request(
@@ -186,18 +237,26 @@ where
                 prompt.trim(),
                 &request.attachments,
                 request.auto,
-                |delta| on_stream(delta),
+                &request.on_tool_event,
+                |delta| {
+                    collected_output.push_str(delta);
+                    on_stream(delta);
+                },
             )?;
         }
     }
 
     store.save_session(&session)?;
 
+    let plan_ready = session.metadata.mode == CollaborationMode::Plan
+        && collected_output.contains("<proposed_plan>");
+
     Ok(ExecSession {
         status_header: render_status_header(config, &session.metadata, request.auto, &route_detail),
         session,
         note,
         streamed_output,
+        plan_ready,
     })
 }
 
@@ -210,6 +269,7 @@ fn execute_prompt_request<F>(
     prompt: &str,
     attachments: &[FileAttachment],
     auto: bool,
+    on_tool_event: &Option<Box<dyn Fn(ToolEvent) + Send>>,
     mut on_stream: F,
 ) -> Result<bool>
 where
@@ -258,6 +318,7 @@ where
         skill_catalog,
         &developer_prompt,
         prompt,
+        on_tool_event,
     )?;
 
     if outcome.output_text.is_empty() {
@@ -286,6 +347,7 @@ fn execute_prompt_turn(
     skill_catalog: &SkillCatalog,
     developer_prompt: &str,
     prompt: &str,
+    on_tool_event: &Option<Box<dyn Fn(ToolEvent) + Send>>,
 ) -> Result<PromptTurnOutcome> {
     let dispatcher = ToolDispatcher::default();
     let tools = build_tool_definitions(config, session, &dispatcher);
@@ -342,7 +404,16 @@ fn execute_prompt_turn(
             &dispatcher,
             skill_catalog,
             function_calls,
+            on_tool_event,
         )?;
+
+        // Emit turn-budget event so the TUI can show remaining turns.
+        if let Some(cb) = on_tool_event {
+            cb(ToolEvent::TurnBudget {
+                turns_used: turn_index + 1,
+                max_turns,
+            });
+        }
 
         if turn_index + 1 >= max_turns {
             anyhow::bail!(
@@ -365,21 +436,47 @@ fn execute_function_calls(
     dispatcher: &ToolDispatcher,
     skill_catalog: &SkillCatalog,
     function_calls: Vec<FunctionCallItem>,
+    on_tool_event: &Option<Box<dyn Fn(ToolEvent) + Send>>,
 ) -> Result<Vec<ResponseInputItem>> {
     let sandbox_policy = sandbox_policy_for_session(&session.metadata);
     let mut outputs = Vec::new();
 
     for call in function_calls {
-        store.append_event(
-            session,
-            &json!({
-                "event": "tool_call_requested",
-                "tool_name": call.name,
-                "call_id": call.call_id,
-                "arguments": serde_json::from_str::<Value>(&call.arguments)
-                    .unwrap_or_else(|_| json!({"raw": call.arguments})),
-            }),
-        )?;
+        let auto_normalized_arguments =
+            detect_auto_normalized_arguments(&call.name, &call.arguments);
+        let args_preview = truncate_args_preview(&call.arguments, 32);
+        if let Some(cb) = on_tool_event {
+            cb(ToolEvent::Started {
+                name: call.name.clone(),
+                args_preview,
+            });
+        }
+        let t0 = std::time::Instant::now();
+
+        let mut requested_event = json!({
+            "event": "tool_call_requested",
+            "tool_name": call.name,
+            "call_id": call.call_id,
+            "arguments": serde_json::from_str::<Value>(&call.arguments)
+                .unwrap_or_else(|_| json!({"raw": call.arguments})),
+        });
+        if !auto_normalized_arguments.is_empty() {
+            requested_event["auto_normalized_arguments"] = json!(auto_normalized_arguments.clone());
+        }
+        store.append_event(session, &requested_event)?;
+
+        if !auto_normalized_arguments.is_empty() {
+            store.append_event(
+                session,
+                &json!({
+                    "event": "tool_call_auto_normalization_notice",
+                    "tool_name": call.name,
+                    "call_id": call.call_id,
+                    "fields": auto_normalized_arguments.clone(),
+                    "message": "Detected wrapped string arguments; local tool handling will normalize them before execution where supported.",
+                }),
+            )?;
+        }
 
         let wire_output = if call.name == "spawn_agent" {
             match execute_spawn_agent(config, store, session, skill_catalog, &call) {
@@ -463,6 +560,18 @@ fn execute_function_calls(
             }
         };
 
+        let elapsed = t0.elapsed().as_secs_f64();
+        let (success, exit_code) = extract_outcome(&call.name, &wire_output);
+        if let Some(cb) = on_tool_event {
+            cb(ToolEvent::Finished {
+                name: call.name.clone(),
+                elapsed_secs: elapsed,
+                success,
+                exit_code,
+                auto_normalized_arguments: auto_normalized_arguments.clone(),
+            });
+        }
+
         outputs.push(ResponseInputItem::function_call_output(
             call.call_id,
             wire_output,
@@ -518,6 +627,7 @@ fn execute_spawn_agent(
         args.prompt.trim(),
         &[],
         session.metadata.auto_mode,
+        &None,
         |_| {},
     )?;
     store.save_session(&child)?;
@@ -1000,12 +1110,18 @@ fn build_developer_prompt(
            or any computation that benefits from running actual code."
             .to_string(),
 
-        // Shell command formatting guard — prevents the double-quoting bug observed in practice
-        "When calling shell_command, pass the command string directly as a plain string value. \
-         Do NOT wrap the command in extra quotation marks inside the JSON argument. \
+        // Tool argument quoting guard — prevents the double-quoting bug observed in practice
+        "CRITICAL — JSON argument quoting rule: all string values in tool arguments must be \
+         plain JSON strings with NO extra surrounding quotes. \
+         This applies to every tool — shell_command, file_read, list_dir, file_write, and any other tool. \
+         Correct: {\"path\": \"~/.grok/skills\"} \
          Correct: {\"command\": \"ls -la ~/.grok/skills\"} \
+         Wrong:   {\"path\": \"\\\"~/.grok/skills\\\"\"} \
          Wrong:   {\"command\": \"\\\"ls -la ~/.grok/skills\\\"\"}. \
-         Wrapping in extra quotes causes zsh to interpret the whole string as a filename."
+         Wrapping values in extra quotes corrupts the argument — the outer quotes become literal \
+         characters in the string, causing path lookups and shell commands to fail. \
+         If a tool call returns a sandbox_violation or unexpected error, check whether your \
+         arguments contain extra surrounding quotes and retry with plain strings."
             .to_string(),
 
         "Be concise, direct, and action-oriented. \
@@ -1125,6 +1241,80 @@ fn trim_for_title(prompt: &str) -> String {
     }
 }
 
+fn truncate_args_preview(json: &str, max: usize) -> String {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(json) {
+        for (_, v) in &map {
+            if let Value::String(s) = v {
+                let chars: Vec<char> = s.chars().collect();
+                if chars.len() <= max {
+                    return s.clone();
+                }
+                return format!(
+                    "{}…",
+                    chars[..max.saturating_sub(1)].iter().collect::<String>()
+                );
+            }
+        }
+    }
+    json.chars().take(max).collect()
+}
+
+fn extract_outcome(tool_name: &str, result_json: &str) -> (bool, Option<i32>) {
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(result_json) else {
+        return (true, None);
+    };
+    let ok = map.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+    let exit_code = if tool_name == "shell_command" {
+        map.get("exit_code")
+            .and_then(|v| v.as_i64())
+            .map(|v| v as i32)
+    } else {
+        None
+    };
+    (ok, exit_code)
+}
+
+fn normalize_wrapped_string_arg(value: &str) -> String {
+    let mut value = value.trim().to_string();
+    loop {
+        if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+            value = value[1..value.len() - 1].trim().to_string();
+            continue;
+        }
+        if value.len() >= 4 && value.starts_with("\\\"") && value.ends_with("\\\"") {
+            value = value[2..value.len() - 2].trim().to_string();
+            continue;
+        }
+        break;
+    }
+    value
+}
+
+fn detect_auto_normalized_arguments(tool_name: &str, arguments_json: &str) -> Vec<String> {
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(arguments_json) else {
+        return Vec::new();
+    };
+
+    let fields: &[&str] = match tool_name {
+        "shell_command" => &["command", "cwd"],
+        "file_read" | "read_file" => &["path"],
+        "file_write" | "write_file" => &["path"],
+        "list_dir" | "list_directory" | "ls" => &["path"],
+        "apply_patch" => &["cwd"],
+        _ => &[],
+    };
+
+    fields
+        .iter()
+        .filter_map(|field| match map.get(*field) {
+            Some(Value::String(raw)) if normalize_wrapped_string_arg(raw) != *raw => {
+                Some((*field).to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 fn sandbox_policy_for_session(session: &SessionMetadata) -> SandboxPolicy {
     let sandbox_mode = match session.sandbox_mode.as_str() {
         "read-only" => SandboxMode::ReadOnly,
@@ -1219,5 +1409,20 @@ mod tests {
         assert!(supports_client_side_tools(
             "grok-4.20-experimental-beta-0304-reasoning",
         ));
+    }
+
+    #[test]
+    fn detect_auto_normalized_arguments_flags_wrapped_shell_strings() {
+        let detected = detect_auto_normalized_arguments(
+            "shell_command",
+            r#"{"command":"\"printf hello\"","cwd":"\"~/repo\""}"#,
+        );
+        assert_eq!(detected, vec!["command".to_string(), "cwd".to_string()]);
+    }
+
+    #[test]
+    fn detect_auto_normalized_arguments_ignores_plain_strings() {
+        let detected = detect_auto_normalized_arguments("file_read", r#"{"path":"README.md"}"#);
+        assert!(detected.is_empty());
     }
 }

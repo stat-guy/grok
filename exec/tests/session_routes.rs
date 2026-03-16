@@ -140,6 +140,7 @@ fn plan_command_persists_mode_on_resumed_session() {
                 auto: false,
                 activated_skill: None,
                 attachments: Vec::new(),
+                on_tool_event: None,
             },
             &SkillCatalog::default(),
             |_| {},

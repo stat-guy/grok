@@ -1,5 +1,5 @@
 use grok_config::{Config, ProjectConfig, TrustLevel};
-use grok_exec::{ExecInput, ExecRequest, SessionRoute, run_exec};
+use grok_exec::{ExecInput, ExecRequest, SessionRoute, ToolEvent, run_exec};
 use grok_skills::SkillCatalog;
 use grok_state::SessionStore;
 use std::collections::BTreeMap;
@@ -317,6 +317,7 @@ fn coding_prompt_streams_and_persists_session_history() {
                 auto: false,
                 activated_skill: None,
                 attachments: Vec::new(),
+                on_tool_event: None,
             },
             &SkillCatalog::default(),
             |delta| streamed.push_str(delta),
@@ -378,6 +379,7 @@ fn resume_followup_uses_previous_response_id_and_only_new_user_message() {
                 auto: false,
                 activated_skill: None,
                 attachments: Vec::new(),
+                on_tool_event: None,
             },
             &SkillCatalog::default(),
             |_| {},
@@ -395,6 +397,7 @@ fn resume_followup_uses_previous_response_id_and_only_new_user_message() {
                 auto: false,
                 activated_skill: None,
                 attachments: Vec::new(),
+                on_tool_event: None,
             },
             &SkillCatalog::default(),
             |_| {},
@@ -464,6 +467,7 @@ Focus on correctness first.
                 auto: false,
                 activated_skill: None,
                 attachments: Vec::new(),
+                on_tool_event: None,
             },
             &catalog,
             |_| {},
@@ -485,6 +489,7 @@ Focus on correctness first.
                 cwd: cwd.clone(),
                 auto: false,
                 attachments: Vec::new(),
+                on_tool_event: None,
                 activated_skill: Some("code-review".to_string()),
             },
             &catalog,
@@ -549,6 +554,7 @@ fn tool_loop_executes_local_function_and_continues_with_function_call_output() {
                 auto: false,
                 activated_skill: None,
                 attachments: Vec::new(),
+                on_tool_event: None,
             },
             &SkillCatalog::default(),
             |_| {},
@@ -583,6 +589,80 @@ fn tool_loop_executes_local_function_and_continues_with_function_call_output() {
 }
 
 #[test]
+fn tool_loop_surfaces_auto_normalized_argument_notice() {
+    with_temp_home("exec-tool-normalization", |_home| {
+        let cwd = unique_temp_dir("workspace-tool-normalization");
+        let (base_url, seen, handle) = start_mock_xai_server(vec![
+            json_function_call_response(
+                "resp_tool_norm_1",
+                "call_shell",
+                "shell_command",
+                serde_json::json!({
+                    "command": "\"printf hello\"",
+                    "is_read_only": true,
+                }),
+            ),
+            json_response("resp_tool_norm_2", "Shell command completed."),
+        ]);
+        let mut config = trusted_config_for(&cwd, base_url);
+        let events = Arc::new(Mutex::new(Vec::<ToolEvent>::new()));
+        let events_clone = Arc::clone(&events);
+
+        let outcome = run_exec(
+            &mut config,
+            ExecRequest {
+                route: SessionRoute::New,
+                input: ExecInput::Prompt("Run the shell helper.".to_string()),
+                cwd: cwd.clone(),
+                auto: false,
+                activated_skill: None,
+                attachments: Vec::new(),
+                on_tool_event: Some(Box::new(move |event| {
+                    events_clone.lock().expect("lock events").push(event);
+                })),
+            },
+            &SkillCatalog::default(),
+            |_| {},
+        )
+        .expect("run normalization tool loop");
+
+        handle.join().expect("join server");
+
+        let requests = seen.lock().expect("lock seen");
+        assert_eq!(requests.len(), 2);
+        let output = requests[1]["input"][0]["output"]
+            .as_str()
+            .expect("function output string");
+        assert!(output.contains("hello"));
+
+        let history_path = grok_state::sessions_root()
+            .join(format!("{:04}", outcome.session.metadata.created_at.year()))
+            .join(format!(
+                "{:02}",
+                u8::from(outcome.session.metadata.created_at.month())
+            ))
+            .join(format!("{:02}", outcome.session.metadata.created_at.day()))
+            .join(format!(
+                "rollout-{}.jsonl",
+                outcome.session.metadata.session_id
+            ));
+        let rollout = fs::read_to_string(history_path).expect("read rollout");
+        assert!(rollout.contains("tool_call_auto_normalization_notice"));
+        assert!(rollout.contains("\"command\""));
+
+        let events = events.lock().expect("lock events");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ToolEvent::Finished { name, auto_normalized_arguments, .. }
+                if name == "shell_command"
+                    && auto_normalized_arguments == &vec!["command".to_string()]
+        )));
+
+        let _ = fs::remove_dir_all(cwd);
+    });
+}
+
+#[test]
 fn built_in_server_tools_are_sent_and_recorded() {
     with_temp_home("exec-server-tools", |_home| {
         let cwd = unique_temp_dir("workspace-server-tools");
@@ -601,6 +681,7 @@ fn built_in_server_tools_are_sent_and_recorded() {
                 auto: false,
                 activated_skill: None,
                 attachments: Vec::new(),
+                on_tool_event: None,
             },
             &SkillCatalog::default(),
             |_| {},
@@ -665,6 +746,7 @@ fn blocked_mutating_tool_continues_with_error_function_call_output() {
                 auto: false,
                 activated_skill: None,
                 attachments: Vec::new(),
+                on_tool_event: None,
             },
             &SkillCatalog::default(),
             |_| {},
@@ -723,6 +805,7 @@ fn prompt_with_file_attachments_uploads_files_before_responses_call() {
                     content: "hello".to_string(),
                     truncated: false,
                 }],
+                on_tool_event: None,
             },
             &SkillCatalog::default(),
             |_| {},
@@ -777,6 +860,7 @@ fn spawn_agent_runs_child_session_in_worktree_and_returns_result() {
                 auto: false,
                 activated_skill: None,
                 attachments: Vec::new(),
+                on_tool_event: None,
             },
             &SkillCatalog::default(),
             |_| {},

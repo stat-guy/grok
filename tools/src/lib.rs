@@ -516,10 +516,11 @@ impl ToolDispatcher {
             .unwrap_or(spec.boundaries.timeout_ms)
             .min(spec.boundaries.timeout_ms) as u64;
         let jail = workspace_jail(&spec.name, context)?;
+        let command_text = normalize_shell_command_arg(&args.command);
         let mut command = sandboxed_command(context, &jail, "zsh");
         command
             .arg("-lc")
-            .arg(&args.command)
+            .arg(&command_text)
             .current_dir(&cwd)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -951,8 +952,8 @@ pub fn tool_json_schema(tool_name: &str) -> Option<Value> {
         "shell_command" => json!({
             "type": "object",
             "properties": {
-                "command": { "type": "string", "description": "Shell command to run with zsh -lc." },
-                "cwd": { "type": "string", "description": "Optional absolute or workspace-relative working directory." },
+                "command": { "type": "string", "description": "Shell command to run with zsh -lc. Pass the plain command text only; do not wrap the entire command in extra surrounding quotes." },
+                "cwd": { "type": "string", "description": "Optional absolute or workspace-relative working directory. Pass a plain path string with no extra surrounding quotes." },
                 "timeout_ms": { "type": "integer", "minimum": 1, "description": "Optional timeout capped by the CLI tool boundary." },
                 "is_read_only": { "type": "boolean", "description": "Set true for inspection-only commands so plan mode can allow them." }
             },
@@ -962,7 +963,7 @@ pub fn tool_json_schema(tool_name: &str) -> Option<Value> {
         "file_read" | "read_file" => json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "Absolute or workspace-relative file path." },
+                "path": { "type": "string", "description": "Absolute or workspace-relative file path. Pass a plain path string with no extra surrounding quotes." },
                 "offset": { "type": "integer", "minimum": 0, "description": "Optional byte offset for partial reads." },
                 "max_bytes": { "type": "integer", "minimum": 1, "description": "Optional byte cap for partial reads." }
             },
@@ -972,7 +973,7 @@ pub fn tool_json_schema(tool_name: &str) -> Option<Value> {
         "list_dir" | "list_directory" | "ls" => json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "Absolute or workspace-relative directory path." },
+                "path": { "type": "string", "description": "Absolute or workspace-relative directory path. Pass a plain path string with no extra surrounding quotes." },
                 "hidden": { "type": "boolean", "description": "Include hidden entries (names starting with '.'). Default false." }
             },
             "required": ["path"],
@@ -981,7 +982,7 @@ pub fn tool_json_schema(tool_name: &str) -> Option<Value> {
         "file_write" | "write_file" => json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "Absolute or workspace-relative file path." },
+                "path": { "type": "string", "description": "Absolute or workspace-relative file path. Pass a plain path string with no extra surrounding quotes." },
                 "content": { "type": "string", "description": "Full replacement file content." },
                 "create_parents": { "type": "boolean", "description": "Create parent directories if they do not already exist." }
             },
@@ -1035,6 +1036,28 @@ pub fn default_builtin_mcp_policy(
     (configs, policy)
 }
 
+/// Strip surrounding quote characters that the model sometimes adds to path arguments.
+/// Handles `"path"`, `\"path\"`, and nested combinations thereof.
+fn normalize_path_arg(s: &str) -> String {
+    let mut s = s.trim().to_string();
+    loop {
+        if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+            s = s[1..s.len() - 1].trim().to_string();
+            continue;
+        }
+        if s.len() >= 4 && s.starts_with("\\\"") && s.ends_with("\\\"") {
+            s = s[2..s.len() - 2].trim().to_string();
+            continue;
+        }
+        break;
+    }
+    s
+}
+
+fn normalize_shell_command_arg(s: &str) -> String {
+    normalize_path_arg(s)
+}
+
 fn expand_tilde(path: &Path) -> PathBuf {
     if let Some(s) = path.to_str() {
         if let Some(rest) = s.strip_prefix("~/") {
@@ -1057,7 +1080,13 @@ fn resolve_path(
     create: bool,
 ) -> Result<PathBuf, ToolDispatchError> {
     let jail = workspace_jail(&spec.name, context)?;
-    let candidate = expand_tilde(candidate);
+    // Strip any surrounding quotes the model may have added to the path argument.
+    let normalized = candidate
+        .to_str()
+        .map(normalize_path_arg)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| candidate.to_path_buf());
+    let candidate = expand_tilde(&normalized);
     let absolute = if candidate.is_absolute() {
         candidate
     } else {
@@ -1417,6 +1446,23 @@ mod tests {
     }
 
     #[test]
+    fn shell_command_strips_extra_surrounding_quotes() {
+        let temp = tempdir().unwrap();
+        let dispatcher = ToolDispatcher::default();
+        let result = dispatcher
+            .dispatch(
+                &ToolCallRequest {
+                    tool_name: "shell_command".to_string(),
+                    arguments_json: json!({"command": "\"printf hello\""}).to_string(),
+                },
+                &context(temp.path()),
+            )
+            .unwrap();
+        assert_eq!(result.payload["stdout"], "hello");
+        assert_eq!(result.payload["ok"], true);
+    }
+
+    #[test]
     fn file_write_and_read_round_trip() {
         let temp = tempdir().unwrap();
         let dispatcher = ToolDispatcher::default();
@@ -1434,6 +1480,23 @@ mod tests {
                 &ToolCallRequest {
                     tool_name: "file_read".to_string(),
                     arguments_json: json!({"path": "notes.txt"}).to_string(),
+                },
+                &context(temp.path()),
+            )
+            .unwrap();
+        assert_eq!(result.payload["content"], "hello");
+    }
+
+    #[test]
+    fn file_read_strips_extra_surrounding_quotes_on_path() {
+        let temp = tempdir().unwrap();
+        fs::write(temp.path().join("notes.txt"), "hello").unwrap();
+        let dispatcher = ToolDispatcher::default();
+        let result = dispatcher
+            .dispatch(
+                &ToolCallRequest {
+                    tool_name: "file_read".to_string(),
+                    arguments_json: json!({"path": "\"notes.txt\""}).to_string(),
                 },
                 &context(temp.path()),
             )

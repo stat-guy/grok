@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+crossterm.workspace = true
 dirs.workspace = true
 uuid.workspace = true
 grok-config = { path = "../config" }

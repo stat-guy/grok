@@ -104,6 +104,19 @@ Skipped image generation and video generation sections as requested.
 - Client-side functions are still important for local shell/git/fs workflows.
 - Remote MCP is first-class enough that a `grok-cli` should probably expose MCP config directly.
 
+### Client-side function-calling lesson
+
+- The xAI docs pages that mattered most here were:
+  - `developers/tools/function-calling`
+  - `developers/tools/tool-usage-details`
+  - `developers/advanced-api-usage/grok-code-prompt-engineering`
+- Their practical implication for `grok-cli` is that local tools succeed or fail on exact JSON argument serialization and on clear schema descriptions.
+- Recent Grok session rollouts showed a recurring failure mode where the model emitted outer-quoted tool strings such as `{ "command": "\"cd ~/.grok/... && ls -la\"" }`.
+- For `shell_command`, that turns the entire shell program into a literal executable name, which makes `zsh -lc` fail with exit status `127` (`no such file or directory` / `command not found`).
+- The CLI should therefore do both:
+  - document that command/path fields must be plain JSON strings with no extra surrounding quotes
+  - defensively normalize one layer of accidental surrounding quotes for local shell/path arguments so the tool loop can recover instead of thrashing until the continuation cap
+
 ### Pricing caveat
 
 - tool use adds invocation cost on top of token cost
