@@ -1,10 +1,12 @@
 use crossterm::cursor::{Hide, MoveToColumn, MoveUp, Show};
-use crossterm::event::{self, Event, KeyCode, KeyModifiers};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyModifiers,
+};
 use crossterm::execute;
 use crossterm::style::{Color, ResetColor, SetBackgroundColor, SetForegroundColor};
 use crossterm::terminal::{self, Clear, ClearType, disable_raw_mode, enable_raw_mode};
 use grok_modes::CollaborationMode;
-use grok_state::{FileAttachment, SessionMetadata};
+use grok_state::FileAttachment;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -15,8 +17,7 @@ const PREVIEW_BYTES: usize = 16 * 1024;
 const SUGGESTION_LIMIT: usize = 6;
 const PROMPT_PREFIX: &str = "› ";
 const PROMPT_PLACEHOLDER: &str = "Ask Grok to do anything";
-const FOOTER_LEFT: &str = "  ? for shortcuts";
-const FOOTER_RIGHT: &str = "tab completes";
+const PASTE_SENTINEL: &str = "\x00PASTE\x00";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionInput {
@@ -37,6 +38,7 @@ pub enum TuiCommand {
     Fork(Option<Uuid>),
     Mcp,
     Agents,
+    Help,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,11 +83,24 @@ struct ActiveToken {
 }
 
 #[derive(Debug, Clone)]
+struct PasteToken {
+    start_byte: usize,
+    line_count: usize,
+    full_text: String,
+}
+
+#[derive(Debug, Clone)]
 struct ComposerState {
     buffer: String,
     cursor: usize,
     suggestions: Vec<ComposerSuggestion>,
     selected: usize,
+    paste_tokens: Vec<PasteToken>,
+    history: Vec<String>,
+    history_pos: Option<usize>,
+    /// Saved buffer text when navigating history, so we can restore it if the
+    /// user arrows back past the oldest entry.
+    history_draft: String,
 }
 
 impl ComposerState {
@@ -95,6 +110,10 @@ impl ComposerState {
             cursor: 0,
             suggestions: Vec::new(),
             selected: 0,
+            paste_tokens: Vec::new(),
+            history: Vec::new(),
+            history_pos: None,
+            history_draft: String::new(),
         }
     }
 
@@ -117,8 +136,79 @@ impl ComposerState {
         if self.cursor == 0 {
             return;
         }
-        self.cursor -= 1;
-        self.buffer.remove(self.cursor);
+        // Check if the cursor is immediately after a paste sentinel.
+        let sentinel_len = PASTE_SENTINEL.len();
+        if self.cursor >= sentinel_len
+            && self.buffer[self.cursor - sentinel_len..self.cursor] == *PASTE_SENTINEL
+        {
+            let sentinel_start = self.cursor - sentinel_len;
+            // Remove sentinel from buffer.
+            self.buffer.drain(sentinel_start..self.cursor);
+            self.cursor = sentinel_start;
+            // Remove the corresponding PasteToken.
+            self.paste_tokens.retain(|t| t.start_byte != sentinel_start);
+            // Adjust start_byte of any tokens that were after this one.
+            for t in &mut self.paste_tokens {
+                if t.start_byte > sentinel_start {
+                    t.start_byte -= sentinel_len;
+                }
+            }
+            return;
+        }
+        // Find the start of the char immediately before the cursor.
+        let prev = self.buffer[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        self.buffer.remove(prev);
+        self.cursor = prev;
+    }
+
+    fn insert_paste(&mut self, text: String) {
+        let line_count = text.lines().count();
+        if line_count < 4 {
+            // Small paste: insert chars directly.
+            for ch in text.chars() {
+                self.buffer.insert(self.cursor, ch);
+                self.cursor += ch.len_utf8();
+            }
+        } else {
+            // Large paste: insert sentinel and record token.
+            let start_byte = self.cursor;
+            for ch in PASTE_SENTINEL.chars() {
+                self.buffer.insert(self.cursor, ch);
+                self.cursor += ch.len_utf8();
+            }
+            // Adjust existing tokens whose start_byte >= start_byte.
+            for t in &mut self.paste_tokens {
+                if t.start_byte >= start_byte {
+                    t.start_byte += PASTE_SENTINEL.len();
+                }
+            }
+            self.paste_tokens.push(PasteToken {
+                start_byte,
+                line_count,
+                full_text: text,
+            });
+        }
+    }
+
+    fn resolve_buffer(&self) -> String {
+        if self.paste_tokens.is_empty() {
+            return self.buffer.clone();
+        }
+        // Replace sentinels with full_text in reverse order to preserve byte offsets.
+        let mut result = self.buffer.clone();
+        let mut sorted_tokens = self.paste_tokens.clone();
+        sorted_tokens.sort_by(|a, b| b.start_byte.cmp(&a.start_byte));
+        for token in &sorted_tokens {
+            let end = token.start_byte + PASTE_SENTINEL.len();
+            if end <= result.len() {
+                result.replace_range(token.start_byte..end, &token.full_text);
+            }
+        }
+        result
     }
 
     fn delete(&mut self) {
@@ -129,11 +219,25 @@ impl ComposerState {
     }
 
     fn move_left(&mut self) {
-        self.cursor = self.cursor.saturating_sub(1);
+        if self.cursor == 0 {
+            return;
+        }
+        self.cursor = self.buffer[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
     }
 
     fn move_right(&mut self) {
-        self.cursor = (self.cursor + 1).min(self.buffer.len());
+        if self.cursor >= self.buffer.len() {
+            return;
+        }
+        self.cursor = self.buffer[self.cursor..]
+            .chars()
+            .next()
+            .map(|c| self.cursor + c.len_utf8())
+            .unwrap_or(self.buffer.len());
     }
 
     fn move_home(&mut self) {
@@ -142,6 +246,87 @@ impl ComposerState {
 
     fn move_end(&mut self) {
         self.cursor = self.buffer.len();
+    }
+
+    fn move_word_left(&mut self) {
+        // Skip any trailing spaces first, then skip over the word.
+        while self.cursor > 0
+            && self.buffer.as_bytes().get(self.cursor - 1) == Some(&b' ')
+        {
+            self.cursor -= 1;
+        }
+        while self.cursor > 0
+            && self.buffer.as_bytes().get(self.cursor - 1) != Some(&b' ')
+        {
+            self.cursor -= 1;
+        }
+    }
+
+    fn move_word_right(&mut self) {
+        let len = self.buffer.len();
+        // Skip current word characters first, then skip trailing spaces.
+        while self.cursor < len && self.buffer.as_bytes()[self.cursor] != b' ' {
+            self.cursor += 1;
+        }
+        while self.cursor < len && self.buffer.as_bytes()[self.cursor] == b' ' {
+            self.cursor += 1;
+        }
+    }
+
+    fn delete_word_back(&mut self) {
+        let old = self.cursor;
+        self.move_word_left();
+        self.buffer.drain(self.cursor..old);
+    }
+
+    fn push_history(&mut self, line: &str) {
+        let line = line.trim().to_string();
+        if line.is_empty() {
+            return;
+        }
+        // Avoid consecutive duplicates.
+        if self.history.last().map(|s| s.as_str()) != Some(&line) {
+            self.history.push(line);
+        }
+        self.history_pos = None;
+        self.history_draft.clear();
+    }
+
+    fn history_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let new_pos = match self.history_pos {
+            None => {
+                // Save the current draft before we start walking history.
+                self.history_draft = self.buffer.clone();
+                self.history.len() - 1
+            }
+            Some(0) => return, // already at the oldest entry
+            Some(pos) => pos - 1,
+        };
+        self.history_pos = Some(new_pos);
+        self.buffer = self.history[new_pos].clone();
+        self.cursor = self.buffer.len();
+        self.paste_tokens.clear();
+    }
+
+    fn history_next(&mut self) {
+        let Some(pos) = self.history_pos else { return };
+        if pos + 1 < self.history.len() {
+            let new_pos = pos + 1;
+            self.history_pos = Some(new_pos);
+            self.buffer = self.history[new_pos].clone();
+            self.cursor = self.buffer.len();
+            self.paste_tokens.clear();
+        } else {
+            // Past the newest history entry: restore the saved draft.
+            self.history_pos = None;
+            self.buffer = self.history_draft.clone();
+            self.cursor = self.buffer.len();
+            self.history_draft.clear();
+            self.paste_tokens.clear();
+        }
     }
 
     fn select_prev(&mut self) {
@@ -190,6 +375,9 @@ pub fn parse_session_input(raw: &str, available_skills: &[String]) -> SessionInp
         return activation;
     }
 
+    if trimmed == "/help" || trimmed == "?" {
+        return SessionInput::Command(TuiCommand::Help);
+    }
     if trimmed == "/plan" {
         return SessionInput::Command(TuiCommand::EnterPlanMode);
     }
@@ -218,7 +406,11 @@ pub fn parse_session_input(raw: &str, available_skills: &[String]) -> SessionInp
     SessionInput::Message(raw.to_string())
 }
 
-pub fn read_composer_line(cwd: &Path, available_skills: &[String]) -> io::Result<Option<String>> {
+pub fn read_composer_line(
+    cwd: &Path,
+    available_skills: &[String],
+    history: &mut Vec<String>,
+) -> io::Result<Option<String>> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         let mut line = String::new();
         let bytes = io::stdin().read_line(&mut line)?;
@@ -230,15 +422,21 @@ pub fn read_composer_line(cwd: &Path, available_skills: &[String]) -> io::Result
 
     let mut stdout = io::stdout();
     enable_raw_mode()?;
-    execute!(stdout, Hide)?;
+    execute!(stdout, Hide, EnableBracketedPaste)?;
 
     let mut state = ComposerState::new();
+    // Seed the state with history from the caller so it persists across prompts.
+    state.history = history.clone();
     state.refresh_suggestions(cwd, available_skills);
-    render_composer(&mut stdout, &state)?;
+    let mut last_row_count = render_composer(&mut stdout, &state, 0)?;
 
     loop {
-        if let Event::Key(key) = event::read()? {
-            match key.code {
+        match event::read()? {
+            Event::Paste(text) => {
+                state.insert_paste(text);
+                state.history_pos = None;
+            }
+            Event::Key(key) => match key.code {
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     teardown_composer(&mut stdout)?;
                     return Err(io::Error::new(
@@ -249,6 +447,7 @@ pub fn read_composer_line(cwd: &Path, available_skills: &[String]) -> io::Result
                 KeyCode::Char('d')
                     if key.modifiers.contains(KeyModifiers::CONTROL) && state.buffer.is_empty() =>
                 {
+                    *history = state.history.clone();
                     teardown_composer(&mut stdout)?;
                     writeln!(stdout)?;
                     return Ok(None);
@@ -259,34 +458,103 @@ pub fn read_composer_line(cwd: &Path, available_skills: &[String]) -> io::Result
                         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
                 {
                     state.insert_char(character);
+                    state.history_pos = None;
                 }
-                KeyCode::Backspace => state.backspace(),
-                KeyCode::Delete => state.delete(),
+                KeyCode::Backspace => {
+                    state.backspace();
+                    state.history_pos = None;
+                }
+                KeyCode::Delete => {
+                    state.delete();
+                    state.history_pos = None;
+                }
+                KeyCode::Char('w') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    state.delete_word_back();
+                    state.history_pos = None;
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    state.buffer.clear();
+                    state.cursor = 0;
+                    state.history_pos = None;
+                }
+                KeyCode::Left if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    state.move_word_left();
+                }
+                KeyCode::Right if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    state.move_word_right();
+                }
+                KeyCode::Left if key.modifiers.contains(KeyModifiers::ALT) => {
+                    state.move_word_left();
+                }
+                KeyCode::Right if key.modifiers.contains(KeyModifiers::ALT) => {
+                    state.move_word_right();
+                }
                 KeyCode::Left => state.move_left(),
                 KeyCode::Right => state.move_right(),
                 KeyCode::Home => state.move_home(),
                 KeyCode::End => state.move_end(),
-                KeyCode::Up => state.select_prev(),
-                KeyCode::Down => state.select_next(),
+                KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    state.move_home();
+                }
+                KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    state.move_end();
+                }
+                KeyCode::Up => {
+                    if state.suggestions.is_empty() {
+                        state.history_prev();
+                    } else {
+                        state.select_prev();
+                    }
+                }
+                KeyCode::Down => {
+                    if state.suggestions.is_empty() {
+                        state.history_next();
+                    } else {
+                        state.select_next();
+                    }
+                }
                 KeyCode::Tab => {
                     if state.accept_selection() {
                         state.refresh_suggestions(cwd, available_skills);
                     }
                 }
                 KeyCode::Esc => {
-                    state.suggestions.clear();
-                    state.selected = 0;
+                    if !state.suggestions.is_empty() {
+                        // First ESC: dismiss suggestions (existing behaviour)
+                        state.suggestions.clear();
+                        state.selected = 0;
+                    } else if !state.buffer.is_empty() {
+                        // Second ESC (or ESC with no suggestions): clear the buffer
+                        state.buffer.clear();
+                        state.cursor = 0;
+                        state.history_pos = None;
+                    }
+                    // If buffer is already empty and no suggestions, ESC is a no-op
+                    // (avoids accidentally quitting the session)
+                }
+                KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
+                    // Shift+Enter: insert a literal newline into the buffer
+                    // instead of submitting.  render_composer already handles
+                    // multi-row display via buffer_rows, so no render changes
+                    // are needed here.
+                    state.insert_char('\n');
+                    state.history_pos = None;
                 }
                 KeyCode::Enter => {
+                    let resolved = state.resolve_buffer();
+                    state.push_history(&resolved);
+                    // Sync history back to the caller so it persists across prompts.
+                    *history = state.history.clone();
                     teardown_composer(&mut stdout)?;
                     writeln!(stdout)?;
-                    return Ok(Some(state.buffer));
+                    return Ok(Some(resolved));
                 }
                 _ => {}
-            }
-            state.refresh_suggestions(cwd, available_skills);
-            render_composer(&mut stdout, &state)?;
+            },
+            _ => {}
         }
+        state.refresh_suggestions(cwd, available_skills);
+        last_row_count = render_composer(&mut stdout, &state, last_row_count)?;
     }
 }
 
@@ -373,37 +641,65 @@ pub fn render_file_mention_feedback(resolution: &FileMentionResolution) -> Vec<S
     lines
 }
 
-pub fn render_startup_banner(version: &str, model: &str, cwd: &Path) -> Vec<String> {
-    let directory = abbreviate_home(cwd);
+pub fn render_compact_header(
+    version: &str,
+    session_id: &Uuid,
+    model: &str,
+    cwd: &Path,
+    mode: CollaborationMode,
+    approval_policy: &str,
+    sandbox_mode: &str,
+    auto: bool,
+) -> Vec<String> {
+    let width = terminal::size()
+        .map(|(w, _)| w as usize)
+        .unwrap_or(80)
+        .max(40);
+
     let version = if version.starts_with('v') {
         version.to_string()
     } else {
         format!("v{version}")
     };
-    let rows = [
-        format!(">_ Grok CLI ({version})"),
-        String::new(),
-        format!("model:     {model}   /model to change"),
-        format!("directory: {directory}"),
-    ];
-    let width = rows
-        .iter()
-        .map(|row| row.chars().count())
-        .max()
-        .unwrap_or(0);
-    let top = format!("╭{}╮", "─".repeat(width + 2));
-    let bottom = format!("╰{}╯", "─".repeat(width + 2));
+    let short_id = &session_id.to_string()[..8];
+    let directory = abbreviate_home(cwd);
+    let mode_label = match mode {
+        CollaborationMode::Default => "chat",
+        CollaborationMode::Plan => "plan",
+    };
+    let safety = if auto {
+        format!("{approval_policy} / {sandbox_mode} (--auto)")
+    } else {
+        format!("{approval_policy} / {sandbox_mode}")
+    };
 
-    let mut lines = vec![top];
-    for row in rows {
-        lines.push(format!("│ {:width$} │", row, width = width));
-    }
-    lines.push(bottom);
-    lines.push(
-        "Tip: Try `--auto` for immediate terminal and file control, `@file` for direct attachments, and the multi-agent research model when you want parallel investigation."
-            .to_string(),
-    );
-    lines
+    // Line 1: "  Grok CLI vX.Y.Z" left-aligned, session ID right-aligned
+    let title = format!("  Grok CLI {version}");
+    let id_field = format!("{short_id}");
+    let pad = width.saturating_sub(title.chars().count() + id_field.chars().count());
+    let line1 = format!("{title}{}{id_field}", " ".repeat(pad));
+
+    // Line 2: model and cwd
+    let line2 = format!("  model  {model:<16}  cwd  {directory}");
+
+    // Line 3: mode and safety
+    let line3 = format!("  mode   {mode_label:<14}  safety  {safety}");
+
+    // Rule line
+    let rule = "─".repeat(width);
+
+    // Hints line
+    let hints = "  /plan /model /resume  |  tab complete  |  ? help";
+
+    vec![
+        line1,
+        line2,
+        line3,
+        String::new(),
+        rule.clone(),
+        hints.to_string(),
+        rule,
+    ]
 }
 
 pub fn default_command_hints() -> Vec<String> {
@@ -431,9 +727,35 @@ pub fn clear_pending_status_line() -> &'static str {
 pub fn render_terminal_markdown(input: &str) -> String {
     let mut rendered = String::new();
     let mut in_code_block = false;
+    let mut in_plan_block = false;
 
     for line in input.lines() {
         let trimmed = line.trim_end();
+
+        // <proposed_plan> block — render with a visible border
+        if trimmed == "<proposed_plan>" {
+            in_plan_block = true;
+            rendered.push_str("\x1b[1m\x1b[34m");
+            rendered
+                .push_str("╭─ Proposed Plan ─────────────────────────────────────────────────\n");
+            rendered.push_str("\x1b[0m");
+            continue;
+        }
+        if trimmed == "</proposed_plan>" {
+            in_plan_block = false;
+            rendered.push_str("\x1b[1m\x1b[34m");
+            rendered
+                .push_str("╰──────────────────────────────────────────────────────────────────\n");
+            rendered.push_str("\x1b[0m");
+            continue;
+        }
+        if in_plan_block {
+            rendered.push_str("\x1b[34m│\x1b[0m ");
+            rendered.push_str(&style_inline_markdown(trimmed));
+            rendered.push('\n');
+            continue;
+        }
+
         if trimmed.starts_with("```") {
             in_code_block = !in_code_block;
             if !rendered.ends_with("\n\n") && !rendered.is_empty() {
@@ -481,20 +803,6 @@ pub fn render_terminal_markdown(input: &str) -> String {
         rendered.pop();
     }
     rendered
-}
-
-fn footer_line(width: usize) -> String {
-    let left = FOOTER_LEFT;
-    let right = FOOTER_RIGHT;
-    let left_width = left.chars().count();
-    let right_width = right.chars().count();
-    if left_width + right_width >= width {
-        return truncate_for_width(&format!("{left} {right}"), width);
-    }
-    format!(
-        "{left}{}{right}",
-        " ".repeat(width - left_width - right_width)
-    )
 }
 
 fn truncate_for_width(value: &str, width: usize) -> String {
@@ -564,144 +872,255 @@ fn find_delimiter(chars: &[char], start: usize, delimiter: &str) -> Option<usize
     None
 }
 
-pub fn render_status_header(
-    session: &SessionMetadata,
-    auto: bool,
-    route_detail: &str,
-    skills_discovered: bool,
-) -> Vec<String> {
-    let mode_label = match session.mode {
-        CollaborationMode::Default => "CHAT",
-        CollaborationMode::Plan => "PLAN MODE",
-    };
-    let safety = if auto {
-        format!(
-            "approval={} sandbox={} (--auto)",
-            session.approval_policy, session.sandbox_mode
-        )
-    } else {
-        format!(
-            "approval={} sandbox={}",
-            session.approval_policy, session.sandbox_mode
-        )
-    };
-    let visible_skills = if session.activated_skills.is_empty() {
-        if skills_discovered {
-            "$skillname available".to_string()
-        } else {
-            "none discovered".to_string()
-        }
-    } else {
-        session.activated_skills.join(", ")
-    };
-    let workspace = session
-        .worktree_dir
-        .as_ref()
-        .map(|path| format!("worker={}", abbreviate_home(path)))
-        .unwrap_or_else(|| "worker=main".to_string());
+fn buffer_rows(
+    buffer: &str,
+    cursor: usize,
+    paste_tokens: &[PasteToken],
+    terminal_width: usize,
+) -> (Vec<String>, (usize, usize)) {
+    let prompt_width = PROMPT_PREFIX.chars().count();
+    let available = terminal_width.saturating_sub(prompt_width).max(16);
 
-    vec![
-        format!("Session: {}", session.session_id),
-        format!("Route: {route_detail}"),
-        format!("Mode: {mode_label}"),
-        format!("Safety: {safety}"),
-        format!("Model: {}", session.model),
-        format!("Skills: {visible_skills}"),
-        format!("Workspace: {workspace}"),
-    ]
+    // Build display string replacing sentinels with placeholder text.
+    let mut display = buffer.to_string();
+    let mut sorted_tokens = paste_tokens.to_vec();
+    sorted_tokens.sort_by(|a, b| b.start_byte.cmp(&a.start_byte));
+    let mut cursor_shift: i64 = 0;
+    for token in &sorted_tokens {
+        let placeholder = format!("[Pasted text — {} lines]", token.line_count);
+        let end = token.start_byte + PASTE_SENTINEL.len();
+        if end <= display.len() {
+            let diff = placeholder.len() as i64 - PASTE_SENTINEL.len() as i64;
+            if (token.start_byte as i64) < cursor as i64 {
+                cursor_shift += diff;
+            }
+            display.replace_range(token.start_byte..end, &placeholder);
+        }
+    }
+
+    let display_cursor = (cursor as i64 + cursor_shift).max(0) as usize;
+    let display_cursor = display_cursor.min(display.len());
+
+    // Word-wrap the display string; get per-row info including whether each
+    // row is terminated by a hard newline (so the cursor walk can account
+    // for the '\n' char that is consumed but not stored in any row string).
+    let (rows, hard_break_after) = word_wrap_chars_with_breaks(&display, available);
+
+    // Find cursor row and column.
+    // Each hard-line boundary consumes one extra char (the '\n') that does
+    // not appear in any row string, so we add 1 to the consumed count when
+    // crossing a hard-break boundary.
+    let mut remaining = display_cursor;
+    let mut cursor_row = 0usize;
+    let mut cursor_col = 0usize;
+    for (row_idx, row) in rows.iter().enumerate() {
+        let row_char_count = row.chars().count();
+        if remaining <= row_char_count {
+            cursor_row = row_idx;
+            cursor_col = remaining;
+            break;
+        }
+        remaining -= row_char_count;
+        // If this row ends a hard-line segment, the '\n' is an extra char
+        // in the source that the cursor offset counts but no row stores.
+        if hard_break_after[row_idx] {
+            if remaining == 0 {
+                // Cursor is right at the newline — it belongs at col 0 of
+                // the NEXT row, which the next iteration will handle.
+                // Just mark current position and continue.
+            }
+            remaining = remaining.saturating_sub(1);
+        }
+        if row_idx + 1 >= rows.len() {
+            cursor_row = row_idx;
+            cursor_col = row_char_count;
+        }
+    }
+
+    (rows, (cursor_row, cursor_col))
 }
 
-fn render_composer(stdout: &mut io::Stdout, state: &ComposerState) -> io::Result<()> {
+// Returns (rows, hard_break_after) where hard_break_after[i] is true when
+// row i is the last display row of a hard-line segment that was followed by a
+// '\n' in the source (i.e., there is still a next hard-line segment after it).
+// This lets callers correctly account for the '\n' char in cursor-offset math.
+fn word_wrap_chars_with_breaks(text: &str, width: usize) -> (Vec<String>, Vec<bool>) {
+    if text.is_empty() {
+        return (vec![String::new()], vec![false]);
+    }
+
+    // Split on hard newlines first, then apply space-based soft wrapping
+    // within each segment.  A trailing '\n' produces a final empty row so
+    // the cursor appears on the next line after the newline.
+    let hard_lines: Vec<&str> = text.split('\n').collect();
+    let hard_line_count = hard_lines.len();
+    let mut rows: Vec<String> = Vec::new();
+    let mut hard_break_after: Vec<bool> = Vec::new();
+
+    for (seg_idx, hard_line) in hard_lines.iter().enumerate() {
+        let is_last_segment = seg_idx + 1 == hard_line_count;
+
+        if hard_line.is_empty() {
+            rows.push(String::new());
+            // A hard break follows this row unless it is the very last segment
+            // (which would mean the string ended with '\n' — the final empty
+            // string from split is not followed by another '\n').
+            hard_break_after.push(!is_last_segment);
+            continue;
+        }
+
+        // Apply space-based soft wrapping to this hard-line segment.
+        let mut current_row = String::new();
+        let mut current_len = 0usize;
+        for word in hard_line.split_inclusive(' ') {
+            let word_len = word.chars().count();
+            if current_len == 0 {
+                current_row.push_str(word);
+                current_len += word_len;
+            } else if current_len + word_len <= width {
+                current_row.push_str(word);
+                current_len += word_len;
+            } else {
+                rows.push(current_row.trim_end().to_string());
+                hard_break_after.push(false); // soft wrap, no '\n'
+                current_row = word.to_string();
+                current_len = word_len;
+            }
+            // If we've exactly filled the row, flush it.
+            if current_len >= width {
+                rows.push(current_row.trim_end().to_string());
+                hard_break_after.push(false); // soft wrap, no '\n'
+                current_row = String::new();
+                current_len = 0;
+            }
+        }
+        // Flush the last partial row for this hard-line segment.
+        rows.push(current_row.trim_end().to_string());
+        // This last row of the segment is followed by a hard break iff there
+        // is a next segment (i.e., the source had a '\n' here).
+        hard_break_after.push(!is_last_segment);
+    }
+
+    if rows.is_empty() {
+        rows.push(String::new());
+        hard_break_after.push(false);
+    }
+    (rows, hard_break_after)
+}
+
+fn render_composer(
+    stdout: &mut io::Stdout,
+    state: &ComposerState,
+    prev_row_count: u16,
+) -> io::Result<u16> {
     let width = terminal::size()
-        .map(|(width, _)| width as usize)
+        .map(|(w, _)| w as usize)
         .unwrap_or(100)
         .max(24);
-    let (visible_buffer, visible_cursor) = buffer_viewport(&state.buffer, state.cursor, width);
     let prompt_width = PROMPT_PREFIX.chars().count();
-    let cursor_column = if state.buffer.is_empty() {
-        prompt_width
-    } else {
-        prompt_width + visible_cursor
-    } as u16;
 
+    // Erase previous render.
+    if prev_row_count > 1 {
+        execute!(stdout, MoveUp(prev_row_count - 1))?;
+    }
     execute!(stdout, MoveToColumn(0), Clear(ClearType::FromCursorDown))?;
-    execute!(
-        stdout,
-        SetBackgroundColor(Color::DarkGrey),
-        SetForegroundColor(Color::White)
-    )?;
-    write!(stdout, "{PROMPT_PREFIX}")?;
-    if state.buffer.is_empty() {
-        execute!(stdout, SetForegroundColor(Color::Grey))?;
-        write!(stdout, "{PROMPT_PLACEHOLDER}")?;
-    } else {
-        execute!(stdout, SetForegroundColor(Color::White))?;
-        write!(stdout, "{visible_buffer}")?;
-    }
-    let filled_width = prompt_width
-        + if state.buffer.is_empty() {
-            PROMPT_PLACEHOLDER.chars().count()
-        } else {
-            visible_buffer.chars().count()
-        };
-    if filled_width < width {
-        write!(stdout, "{}", " ".repeat(width - filled_width))?;
-    }
-    execute!(stdout, ResetColor)?;
 
-    let mut extra_lines = 0u16;
+    // Get wrapped rows and cursor position.
+    let (rows, (cursor_row, cursor_col)) = if state.buffer.is_empty() {
+        (vec![String::new()], (0, 0))
+    } else {
+        buffer_rows(&state.buffer, state.cursor, &state.paste_tokens, width)
+    };
+
+    let total_content_rows = rows.len() as u16;
+
+    // Render each content row.
+    for (row_idx, row) in rows.iter().enumerate() {
+        if row_idx == 0 {
+            execute!(
+                stdout,
+                SetBackgroundColor(Color::DarkGrey),
+                SetForegroundColor(Color::White)
+            )?;
+            write!(stdout, "{PROMPT_PREFIX}")?;
+            if state.buffer.is_empty() {
+                execute!(
+                    stdout,
+                    SetForegroundColor(Color::DarkGrey),
+                    crossterm::style::SetAttribute(crossterm::style::Attribute::Italic)
+                )?;
+                write!(stdout, "{PROMPT_PLACEHOLDER}")?;
+                execute!(stdout, crossterm::style::SetAttribute(crossterm::style::Attribute::Reset))?;
+                let filled = prompt_width + PROMPT_PLACEHOLDER.chars().count();
+                if filled < width {
+                    write!(stdout, "{}", " ".repeat(width - filled))?;
+                }
+            } else {
+                execute!(stdout, SetForegroundColor(Color::White))?;
+                write!(stdout, "{row}")?;
+                let filled = prompt_width + row.chars().count();
+                if filled < width {
+                    write!(stdout, "{}", " ".repeat(width - filled))?;
+                }
+            }
+            execute!(stdout, ResetColor)?;
+        } else {
+            // Continuation rows indented to align with first row content.
+            let indent = " ".repeat(prompt_width);
+            write!(stdout, "\r\n{indent}{row}")?;
+        }
+    }
+
+    // Suggestions or nothing below the composer.
+    let mut suggestion_lines = 0u16;
     if !state.suggestions.is_empty() {
+        // Derive a context label from the active token prefix (chars before cursor up to last whitespace).
+        let context_hint = {
+            let before_cursor = &state.buffer[..state.cursor.min(state.buffer.len())];
+            let token_start = before_cursor.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
+            let active_token = &before_cursor[token_start..];
+            if active_token.starts_with('/') {
+                "commands"
+            } else if active_token.starts_with('$') {
+                "skills"
+            } else if active_token.starts_with('@') {
+                "files"
+            } else {
+                "suggestions"
+            }
+        };
+        let hint_label = format!("  tab to complete {context_hint}");
+        execute!(stdout, SetForegroundColor(Color::DarkGrey))?;
+        write!(stdout, "\r\n{}", truncate_for_width(&hint_label, width))?;
+        execute!(stdout, ResetColor)?;
+        suggestion_lines += 1;
+
         for (index, suggestion) in state.suggestions.iter().enumerate() {
             let marker = if index == state.selected { '›' } else { ' ' };
             let detail = format!("{marker} {}  {}", suggestion.value, suggestion.detail);
             write!(stdout, "\r\n{}", truncate_for_width(&detail, width))?;
-            extra_lines += 1;
+            suggestion_lines += 1;
         }
-    } else {
-        write!(stdout, "\r\n{}", footer_line(width))?;
-        extra_lines = 1;
     }
 
-    if extra_lines > 0 {
-        execute!(stdout, MoveUp(extra_lines))?;
+    let total_rows = total_content_rows + suggestion_lines;
+
+    // Move cursor back to the correct position.
+    let rows_below_cursor = (total_content_rows - 1 - cursor_row as u16) + suggestion_lines;
+    if rows_below_cursor > 0 {
+        execute!(stdout, MoveUp(rows_below_cursor))?;
     }
-    execute!(stdout, MoveToColumn(cursor_column))?;
-    stdout.flush()
+    let final_col = (prompt_width + cursor_col) as u16;
+    execute!(stdout, MoveToColumn(final_col))?;
+
+    stdout.flush()?;
+    Ok(total_rows)
 }
 
 fn teardown_composer(stdout: &mut io::Stdout) -> io::Result<()> {
+    execute!(stdout, DisableBracketedPaste)?;
     disable_raw_mode()?;
     execute!(stdout, Show)
-}
-
-fn buffer_viewport(buffer: &str, cursor: usize, terminal_width: usize) -> (String, usize) {
-    let available = terminal_width
-        .saturating_sub(PROMPT_PREFIX.chars().count())
-        .max(16);
-    if buffer.len() <= available {
-        return (buffer.to_string(), cursor);
-    }
-
-    let mut start = cursor.saturating_sub(available / 2);
-    if start + available > buffer.len() {
-        start = buffer.len().saturating_sub(available);
-    }
-    let end = (start + available).min(buffer.len());
-    let mut visible = buffer[start..end].to_string();
-    let mut visible_cursor = cursor.saturating_sub(start);
-
-    if start > 0 && !visible.is_empty() {
-        visible.replace_range(..1, "<");
-        visible_cursor = visible_cursor.max(1);
-    }
-    if end < buffer.len() {
-        if visible.len() == available {
-            visible.pop();
-        }
-        visible.push('>');
-    }
-
-    (visible, visible_cursor)
 }
 
 fn active_token(raw: &str, cursor: usize) -> Option<ActiveToken> {
@@ -733,6 +1152,7 @@ fn active_token(raw: &str, cursor: usize) -> Option<ActiveToken> {
 
 fn command_suggestions(prefix: &str) -> Vec<ComposerSuggestion> {
     let commands = [
+        ("/help", "show all available commands and shortcuts"),
         ("/plan", "enter plan mode"),
         ("/chat", "return to chat mode"),
         ("/model ", "switch the active model"),
@@ -1019,8 +1439,6 @@ fn abbreviate_home(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use grok_config::TrustLevel;
-    use std::path::PathBuf;
     use tempfile::tempdir;
 
     #[test]
@@ -1067,23 +1485,6 @@ mod tests {
         assert_eq!(
             parse_session_input("/model grok-4.20", &[]),
             SessionInput::Command(TuiCommand::SetModel("grok-4.20".to_string()))
-        );
-    }
-
-    #[test]
-    fn status_header_marks_discovered_skills() {
-        let session = SessionMetadata::new(
-            PathBuf::from("/tmp/project"),
-            "New session",
-            "grok-4.20-experimental-beta-0304-reasoning",
-            CollaborationMode::Default,
-            TrustLevel::Trusted,
-        );
-        let header = render_status_header(&session, false, "new session", true);
-        assert!(
-            header
-                .iter()
-                .any(|line| line.contains("$skillname available"))
         );
     }
 
@@ -1146,6 +1547,10 @@ mod tests {
                 kind: ComposerSuggestionKind::File,
             }],
             selected: 0,
+            paste_tokens: Vec::new(),
+            history: Vec::new(),
+            history_pos: None,
+            history_draft: String::new(),
         };
         assert!(state.accept_selection());
         assert_eq!(state.buffer, "@README.md ");
@@ -1153,15 +1558,126 @@ mod tests {
     }
 
     #[test]
-    fn renders_codex_style_startup_banner() {
-        let lines = render_startup_banner("0.1.0", "grok-4-fast", Path::new("/tmp/project"));
-        assert!(lines[0].starts_with('╭'));
-        assert!(
-            lines
-                .iter()
-                .any(|line| line.contains(">_ Grok CLI (v0.1.0)"))
+    fn renders_compact_header_contains_key_fields() {
+        let session_id = Uuid::parse_str("a3f9c812-0000-0000-0000-000000000000").unwrap();
+        let lines = render_compact_header(
+            "0.2.1",
+            &session_id,
+            "grok-3-fast",
+            Path::new("/tmp/project"),
+            CollaborationMode::Default,
+            "on-request",
+            "workspace-write",
+            false,
         );
-        assert!(lines.iter().any(|line| line.contains("Tip:")));
+        // Should have 7 lines: title, model/cwd, mode/safety, blank, rule, hints, rule
+        assert_eq!(lines.len(), 7);
+        assert!(lines[0].contains("Grok CLI v0.2.1"));
+        assert!(lines[0].contains("a3f9c81"));
+        assert!(lines[1].contains("grok-3-fast"));
+        assert!(lines[2].contains("chat"));
+        assert!(lines[2].contains("on-request"));
+        // No unicode box chars
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.contains('╭') || l.contains('╰') || l.contains('│'))
+        );
+    }
+
+    #[test]
+    fn insert_paste_small_inserts_directly() {
+        let mut state = ComposerState::new();
+        state.insert_paste("hello\nworld\n".to_string());
+        // 2 lines < 4 threshold, so inserted directly
+        assert!(state.paste_tokens.is_empty());
+        assert_eq!(state.buffer, "hello\nworld\n");
+    }
+
+    #[test]
+    fn insert_paste_large_uses_sentinel_and_resolve_buffer_restores() {
+        let mut state = ComposerState::new();
+        let big_text = "line1\nline2\nline3\nline4\nline5\n".to_string();
+        state.insert_paste(big_text.clone());
+        // 5 lines >= 4, should use sentinel
+        assert_eq!(state.paste_tokens.len(), 1);
+        assert!(state.buffer.contains(PASTE_SENTINEL));
+        let resolved = state.resolve_buffer();
+        assert_eq!(resolved, big_text);
+    }
+
+    #[test]
+    fn buffer_rows_wraps_at_word_boundaries() {
+        // Use a wide-enough terminal so max(16) guard doesn't mask the wrap.
+        let text = "the quick brown fox jumps over the lazy dog and then some more words";
+        let terminal_width = 40usize;
+        let (rows, _) = buffer_rows(text, text.len(), &[], terminal_width);
+        let available = terminal_width
+            .saturating_sub(PROMPT_PREFIX.chars().count())
+            .max(16);
+        // The text is longer than one row, so wrapping must occur.
+        assert!(rows.len() > 1, "expected wrapping, got: {rows:?}");
+        // No row should exceed the available width.
+        for row in &rows {
+            assert!(
+                row.chars().count() <= available,
+                "row too long ({} > {available}): {row:?}",
+                row.chars().count()
+            );
+        }
+    }
+
+    // ── Shift+Enter / embedded newline tests ──────────────────────────────
+
+    #[test]
+    fn word_wrap_with_breaks_splits_on_hard_newlines() {
+        // "hello\nworld" with a wide terminal should yield exactly two rows.
+        let (rows, hard_break_after) = word_wrap_chars_with_breaks("hello\nworld", 40);
+        assert_eq!(rows, vec!["hello", "world"], "rows: {rows:?}");
+        // Row 0 ends a hard-line segment (followed by '\n'), row 1 does not.
+        assert_eq!(hard_break_after, vec![true, false], "breaks: {hard_break_after:?}");
+    }
+
+    #[test]
+    fn word_wrap_with_breaks_trailing_newline_produces_empty_last_row() {
+        // "hello\n" should produce ["hello", ""] so the cursor can appear on
+        // the blank line after the newline.
+        let (rows, hard_break_after) = word_wrap_chars_with_breaks("hello\n", 40);
+        assert_eq!(rows, vec!["hello", ""], "rows: {rows:?}");
+        // Row 0 is followed by hard break; row 1 is the final segment (no '\n' after).
+        assert_eq!(hard_break_after, vec![true, false], "breaks: {hard_break_after:?}");
+    }
+
+    #[test]
+    fn word_wrap_with_breaks_multiple_newlines() {
+        // Three lines, each fitting in width=20.
+        let (rows, _) = word_wrap_chars_with_breaks("line1\nline2\nline3", 20);
+        assert_eq!(rows, vec!["line1", "line2", "line3"], "rows: {rows:?}");
+    }
+
+    #[test]
+    fn buffer_rows_cursor_after_hard_newline() {
+        // Cursor placed after the '\n' (byte offset 6) should be on row 1, col 0.
+        let text = "hello\nworld";
+        // Byte offset 6 = after 'h''e''l''l''o''\n'.
+        let terminal_width = 40usize;
+        let cursor = 6usize; // byte offset pointing at 'w'
+        let (rows, (cursor_row, cursor_col)) = buffer_rows(text, cursor, &[], terminal_width);
+        assert_eq!(rows, vec!["hello", "world"], "rows: {rows:?}");
+        assert_eq!(cursor_row, 1, "expected cursor on row 1, got row {cursor_row}");
+        assert_eq!(cursor_col, 0, "expected cursor at col 0, got col {cursor_col}");
+    }
+
+    #[test]
+    fn buffer_rows_cursor_mid_second_line() {
+        // Cursor placed at byte offset 8 (after 'hello\nwo') should be row 1, col 2.
+        let text = "hello\nworld";
+        let terminal_width = 40usize;
+        let cursor = 8usize; // 'h''e''l''l''o''\n''w''o' = 8 bytes
+        let (rows, (cursor_row, cursor_col)) = buffer_rows(text, cursor, &[], terminal_width);
+        assert_eq!(rows, vec!["hello", "world"], "rows: {rows:?}");
+        assert_eq!(cursor_row, 1, "expected cursor on row 1, got row {cursor_row}");
+        assert_eq!(cursor_col, 2, "expected cursor at col 2, got col {cursor_col}");
     }
 
     #[test]

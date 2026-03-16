@@ -4,9 +4,9 @@ use uuid::Uuid;
 #[test]
 fn command_hints_advertise_plan_and_skill_entrypoints() {
     let hints = default_command_hints();
-    assert!(hints.contains(&"/plan".to_string()));
-    assert!(hints.contains(&"/chat".to_string()));
-    assert!(hints.contains(&"$skillname".to_string()));
+    assert!(hints.iter().any(|h| h.starts_with("/plan")), "/plan hint missing");
+    assert!(hints.iter().any(|h| h.starts_with("/chat")), "/chat hint missing");
+    assert!(hints.iter().any(|h| h.starts_with("$skillname")), "$skillname hint missing");
 }
 
 #[test]
