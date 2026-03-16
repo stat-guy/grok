@@ -399,7 +399,7 @@ dependencies = [
 
 [[package]]
 name = "grok-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "grok-config"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "grok-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -440,7 +440,7 @@ dependencies = [
 
 [[package]]
 name = "grok-exec"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "grok-config",
@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "grok-mcp-client"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "grok-modes"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "grok-sandbox-macos"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "tempfile",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "grok-skills"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "serde",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "grok-state"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "grok-tools"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -526,7 +526,7 @@ dependencies = [
 
 [[package]]
 name = "grok-tui"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "crossterm",
  "dirs",
