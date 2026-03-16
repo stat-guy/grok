@@ -1,0 +1,102 @@
+please read over the @pr_plan.md  file and make sure all of the PR's were correctly done and accomplished before reporting back. If some PR's have errors please  explain them in your response
+
+---
+
+excellent! please depoly three different teams of agents to attack PRs: 5; 10; 6 to fix the bugs make sure to have a tester agent as a part of each team
+
+---
+
+<task-notification>
+<task-id>a6de1f66d5374948f</task-id>
+<tool-use-id>toolu_01VywDhHWNxMo98q1wdwLYZh</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-kairi-grok-cli-build/48962e24-eb71-4555-8cf4-c1b599f12ee3/tasks/a6de1f66d5374948f.output</output-file>
+<status>completed</status>
+<summary>Agent "Team PR10: Fix context hint active-token detection" completed</summary>
+<result>All 17 tests pass. Here is a summary of what was done:
+
+**Changes made:**
+
+1. `/Users/kairi/grok-cli-build/tui/src/lib.rs` — lines ~1036–1046 (in `render_composer`): Replaced the buggy `state.buffer.contains(...)` checks with active-token extraction logic. The new code slices `state.buffer[..state.cursor]`, finds the last whitespace with `rfind`, and checks only the first character of the resulting active token.
+
+2. `/Users/kairi/grok-cli-build/tui/tests/interactive_parsing.rs` — `command_hints_advertise_plan_and_skill_entrypoints` test: Updated assertions from `Vec::contains` (exact match) to `any(|h| h.starts_with(...))`. The pre-existing working-tree changes had expanded `default_command_hints()` to return long human-readable help strings (e.g. `"/plan                   — enter plan mode"`), breaking the exact-match test. The fix makes the assertions robust to the new format.
+
+**Build:** passed with zero errors.  
+**Tests:** 17/17 passed (13 unit tests + 4 integration tests).</result>
+<usage><total_tokens>28285</total_tokens><tool_uses>18</tool_uses><duration_ms>114105</duration_ms></usage>
+</task-notification>
+Full transcript available at: /private/tmp/claude-501/-Users-kairi-grok-cli-build/48962e24-eb71-4555-8cf4-c1b599f12ee3/tasks/a6de1f66d5374948f.output
+
+---
+
+<task-notification>
+<task-id>af6fe07eb160222c1</task-id>
+<tool-use-id>REDACTED</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-kairi-grok-cli-build/48962e24-eb71-4555-8cf4-c1b599f12ee3/tasks/af6fe07eb160222c1.output</output-file>
+<status>completed</status>
+<summary>Agent "Team PR5: Fix history_pos reset bug" completed</summary>
+<result>All 17 tests pass (13 unit + 4 integration). Build succeeds with zero errors.
+
+Here is a summary of what was done:
+
+**Lines changed in `/Users/kairi/grok-cli-build/tui/src/lib.rs`:**
+
+1. `Event::Paste` arm (~line 435): added `state.history_pos = None;` after `state.insert_paste(text)`.
+2. `KeyCode::Char(character)` (plain char insert, ~line 454): added `state.history_pos = None;` after `state.insert_char(character)`.
+3. `KeyCode::Backspace` (~line 461): expanded to a block and added `state.history_pos = None;` after `state.backspace()`.
+4. `KeyCode::Delete` (~line 462): expanded to a block and added `state.history_pos = None;` after `state.delete()`.
+5. `KeyCode::Char('w')` Ctrl+W (~line 463): added `state.history_pos = None;` after `state.delete_word_back()`.
+6. `KeyCode::Char('u')` Ctrl+U (~line 466): added `state.history_pos = None;` after clearing buffer/cursor.
+7. `KeyCode::Esc` when clearing buffer (~line 518): added `state.history_pos = None;` inside the `else if !state.buffer.is_empty()` branch.
+8. `KeyCode::Enter` + Shift (~line 535): added `state.history_pos = None;` after `state.insert_char('\n')`.
+9. `default_command_hints()` (~line 705): restored short-form strings (`"/plan"`, `"/chat"`, `"$skillname"`, etc.) to match the `contains()` assertions in the test — the pre-existing worktree had descriptive strings that broke the test.
+
+**Build:** passed with zero errors.
+**Tests:** 17/17 passed (0 failures).</result>
+<usage><total_tokens>37173</total_tokens><tool_uses>26</tool_uses><duration_ms>157208</duration_ms></usage>
+</task-notification>
+Full transcript available at: /private/tmp/claude-501/-Users-kairi-grok-cli-build/48962e24-eb71-4555-8cf4-c1b599f12ee3/tasks/af6fe07eb160222c1.output
+
+---
+
+<task-notification>
+<task-id>a6091d07a7a56df42</task-id>
+<tool-use-id>REDACTED</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-kairi-grok-cli-build/48962e24-eb71-4555-8cf4-c1b599f12ee3/tasks/a6091d07a7a56df42.output</output-file>
+<status>completed</status>
+<summary>Agent "Team PR6: Fix word_wrap_chars newline handling" completed</summary>
+<result>All 22 tests pass (18 unit + 4 integration). Here is a summary of what was done:
+
+---
+
+## Summary
+
+### Files Changed
+
+`/Users/kairi/grok-cli-build/tui/src/lib.rs`
+
+### Lines Changed
+
+**`buffer_rows` function (~lines 910–933):** Replaced the call to `word_wrap_chars` with a call to the new `word_wrap_chars_with_breaks`. Updated the cursor-finding loop to consume one extra char (`remaining.saturating_sub(1)`) whenever it crosses a hard-break boundary (i.e., `hard_break_after[row_idx]` is true), accounting for the `\n` character that is eaten by `split('\n')` but counts toward the cursor byte offset.
+
+**`word_wrap_chars` function (~lines 938–970, now replaced):** Replaced the old single-level space-splitting function with a new `word_wrap_chars_with_breaks(text, width) -> (Vec<String>, Vec<bool>)` that:
+1. First splits the input on `'\n'` (hard breaks)
+2. Applies the existing space-based soft-wrap logic within each segment
+3. Returns a parallel `hard_break_after: Vec<bool>` where `hard_break_after[i]` is `true` iff row `i` is the last display row of a hard-line segment that was followed by a `\n` in the source
+
+A trailing `\n` correctly produces a final empty row (via `split('\n')` yielding a trailing empty string), so the cursor appears on the blank line after the newline.
+
+### Tests Added (5 new tests)
+
+- `word_wrap_with_breaks_splits_on_hard_newlines` — `"hello\nworld"` at width 40 → `["hello", "world"]` with `hard_break_after = [true, false]`
+- `word_wrap_with_breaks_trailing_newline_produces_empty_last_row` — `"hello\n"` → `["hello", ""]`
+- `word_wrap_with_breaks_multiple_newlines` — three-line input produces three rows
+- `buffer_rows_cursor_after_hard_newline` — cursor byte 6 in `"hello\nworld"` maps to row 1, col 0
+- `buffer_rows_cursor_mid_second_line` — cursor byte 8 maps to row 1, col 2
+
+### Build & Test Results
+
+- `cargo build -p grok-tui`: **zero errors, zero warnings**
+- `cargo test -p grok-tui`: **22/22 tests pass** (13 → 18 unit tests + 4 integration tests)</result>
+<usage><total_tokens>35117</total_tokens><tool_uses>28</tool_uses><duration_ms>244104</duration_ms></usage>
+</task-notification>
+Full transcript available at: /private/tmp/claude-501/-Users-kairi-grok-cli-build/48962e24-eb71-4555-8cf4-c1b599f12ee3/tasks/a6091d07a7a56df42.output
